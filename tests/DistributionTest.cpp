@@ -115,20 +115,26 @@ class FakeService final : public Service::Backend
 public:
     Service::Snapshot snapshot{"missing"};
     std::atomic_int calls{0};
-    QString error;
+    QString error, failAction;
+    QStringList steps;
+    bool keepDriver = false;
     Service::Snapshot inspect() const override { return snapshot; }
     QString apply(const Service::Request &request) override
     {
         ++calls;
-        if (!error.isEmpty())
+        steps << request.action;
+        if (!error.isEmpty() && (failAction.isEmpty() || failAction == request.action))
             return error;
         if (request.expected != snapshot)
             return "conflict";
         const auto action = request.action;
         if (action == "install" || action == "reinstall")
-            snapshot = {"stopped", request.command, request.target.strategy, action == "install" || snapshot.automatic};
-        else if (action == "remove")
+            snapshot = {"stopped", request.command, request.target.strategy, request.automatic};
+        else if (action == "remove" || action == "rollback") {
             snapshot = {"missing"};
+            if (action == "remove" && keepDriver)
+                return "driverKept";
+        }
         else if (action == "start" || action == "stop")
             snapshot.state = action == "start" ? "running" : "stopped";
         else
@@ -625,7 +631,7 @@ private slots:
         connection.check(QUrl::fromLocalFile(folder));
         QTRY_VERIFY(connection.stage().isEmpty());
         connection.choose("general.bat");
-        QTRY_VERIFY(controller.canToggle());
+        QTRY_VERIFY(controller.readyToStart());
     }
 
     void diagnosticOverview()
@@ -676,10 +682,10 @@ private slots:
         QCOMPARE(tools.calls.load(), 0);
         model.confirm();
         model.confirm();
-        process.toggle();
+        service.toggle();
         connection.choose("general (ALT2).bat");
         QCOMPARE(process.status(), "Testing");
-        QVERIFY(service.actions().isEmpty());
+        QVERIFY(!service.canToggle());
         QTRY_COMPARE(model.message(), "done");
         QCOMPARE(fake.starts.load(), 3);
         QCOMPARE(fake.stops.load(), 3);
@@ -695,7 +701,7 @@ private slots:
             QCOMPARE(score["status"], "done");
         }
         QCOMPARE(connection.strategy(), "general.bat");
-        QTRY_VERIFY(process.canToggle());
+        QTRY_VERIFY(process.readyToStart());
         model.prepare(false, true);
         QTRY_COMPARE(model.message(), "needAny");
         writeFile(folder + "/lists/ipset-all.txt", "");
@@ -740,7 +746,7 @@ private slots:
         QTRY_COMPARE(model.message(), "tools");
         tools.system.curl = true;
         auto start = [&] {
-            QTRY_VERIFY(process.canToggle());
+            QTRY_VERIFY(process.readyToStart());
             model.prepare(true, false);
             QTRY_COMPARE(model.stage(), "confirm");
             model.confirm();
@@ -767,7 +773,7 @@ private slots:
         QTRY_COMPARE(model.message(), "tools");
         QCOMPARE(model.scores().size(), 1);
         QCOMPARE(fake.stops.load(), 3);
-        QTRY_VERIFY(process.canToggle());
+        QTRY_VERIFY(process.readyToStart());
         model.prepare(false, false);
         QTRY_COMPARE(model.stage(), "confirm");
         model.cancel();
@@ -795,6 +801,7 @@ private slots:
             "start \"Test\" /min \"%BIN%winws2.exe\" --tcp=%GameFilterTCP% ^\r\n\r\n"
             "--udp=%GameFilterUDP% --list=\"%LISTS%user.txt\" %YoutubeWSProfile%\r\n";
         writeFile(folder + "/general.bat", strategy);
+        writeFile(folder + "/general (ALT2).bat", strategy + "\r\n");
         writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
         writeFile(folder + "/utils/game_filter.enabled", "mode=tcp\ntcp=88\n");
         Connection c;
@@ -804,50 +811,70 @@ private slots:
         FakeService backend;
         ServiceController service(c, process, backend);
         QTRY_COMPARE(service.state(), "missing");
-        const auto revision = service.revision();
-        service.execute("install", revision);
-        service.execute("install", revision);
-        QVERIFY(!process.canToggle());
-        QTRY_COMPARE(service.state(), "stopped");
-        QCOMPARE(backend.calls.load(), 1);
-        QVERIFY(backend.snapshot.command.contains("--tcp=88 --udp=12 --list=\"..\\lists\\user.txt\""));
         QVERIFY(service.automatic());
-        service.execute("manual", service.revision());
-        QTRY_VERIFY(!service.automatic());
-        service.execute("auto", service.revision());
+        service.setAutomatic(false);
+        {
+            ServiceController reopened(c, process, backend);
+            QTRY_COMPARE(reopened.state(), "missing");
+            QVERIFY(!reopened.automatic());
+        }
+        QCOMPARE(backend.calls.load(), 0);
+        service.toggle();
+        service.toggle();
+        service.restart();
+        QCOMPARE(service.status(), "Starting");
+        QVERIFY(!process.readyToStart());
+        c.choose("general (ALT2).bat");
+        c.check(QUrl::fromLocalFile(folder + "/bin"));
+        QVERIFY(c.stage().isEmpty());
+        QTRY_VERIFY(!service.busy());
+        QCOMPARE(service.state(), "running");
+        QCOMPARE(backend.steps, QStringList({"install", "start"}));
+        QVERIFY(backend.snapshot.command.contains("--tcp=88 --udp=12 --list=\"..\\lists\\user.txt\""));
+        QVERIFY(!service.automatic());
+        service.setAutomatic(true);
         QTRY_VERIFY(service.automatic());
+        QVERIFY(service.running());
         writeFile(folder + "/utils/game_filter.enabled", "mode=udp\nudp=77\n");
-        service.execute("start", service.revision());
-        QTRY_COMPARE(service.message(), "outdated");
-        service.execute("reinstall", service.revision());
-        QTRY_COMPARE(service.message(), "done");
+        service.restart();
+        service.restart();
+        QCOMPARE(service.status(), "Restarting");
+        QTRY_VERIFY(!service.busy());
+        QCOMPARE(backend.steps.mid(3), QStringList({"stop", "reinstall", "start"}));
         QVERIFY(backend.snapshot.command.contains("--tcp=12 --udp=77"));
-        backend.error = "denied";
-        service.execute("start", service.revision());
-        QTRY_COMPARE(service.message(), "denied");
-        backend.error.clear();
+        service.choose("general (ALT2).bat");
+        QTRY_COMPARE(service.strategy(), "general (ALT2).bat");
+        QCOMPARE(c.strategy(), service.strategy());
+        QVERIFY(service.automatic());
+        QCOMPARE(backend.steps.mid(6), QStringList({"stop", "reinstall", "start"}));
+        service.choose("general (ALT10).bat"); // Malformed strategy cannot stop a working service.
+        QTRY_COMPARE(service.message(), "format");
+        QCOMPARE(backend.calls.load(), 9);
+        QCOMPARE(c.strategy(), "general (ALT2).bat");
         fake.external = Run::State::Service;
-        service.execute("start", service.revision());
-        QTRY_COMPARE(service.state(), "running");
+        process.checkStatus();
         QTRY_COMPARE(process.status(), "Service");
         {
             ServiceController reopened(c, process, backend);
-            QTRY_COMPARE(reopened.state(), "running");
-            QCOMPARE(reopened.actions(), QStringList{"stop"});
+            QTRY_COMPARE(reopened.status(), "Running");
+            QVERIFY(reopened.canToggle());
         }
+        QCOMPARE(backend.calls.load(), 9);
+        backend.error = "denied";
+        service.toggle();
+        QTRY_COMPARE(service.message(), "denied");
+        QVERIFY(service.running());
+        backend.error.clear();
+        backend.keepDriver = true;
         fake.external = Run::State::Off;
-        service.execute("stop", service.revision());
-        QTRY_COMPARE(service.state(), "stopped");
-        QTRY_COMPARE(process.status(), "Off");
-        writeFile(folder + "/general.bat", "changed");
-        service.execute("reinstall", service.revision());
-        QTRY_COMPARE(service.message(), "changed");
-        service.execute("remove", service.revision());
+        service.toggle();
+        service.toggle();
+        QCOMPARE(service.status(), "Stopping");
         QTRY_COMPARE(service.state(), "missing");
-        backend.snapshot = {"running", "other.exe", "general.bat"};
-        service.refresh();
-        QTRY_COMPARE(service.state(), "otherRunning");
-        QVERIFY(service.actions().isEmpty());
+        QCOMPARE(service.message(), "driverKept");
+        QCOMPARE(backend.steps.mid(10), QStringList({"stop", "remove"}));
+        QTRY_VERIFY(service.canToggle());
+        QVERIFY(service.automatic());
         QCOMPARE(fake.attempts.load(), 0);
     }
 
@@ -881,124 +908,87 @@ private slots:
         QVERIFY(QFileInfo::exists(folder + "/lists/ipset-exclude-user.txt"));
     }
 
-    void lifecycle()
+    void serviceIdentity()
     {
-        Connection c;
-        FakeProcess fake;
-        {
-            ProcessController p(c, fake);
-            prepare(c, p);
-            p.toggle();
-            p.toggle();
-            p.restart();
-            QCOMPARE(p.status(), "Starting");
-            QTRY_VERIFY(p.running());
-            QCOMPARE(fake.starts.load(), 1);
-            c.check(QUrl::fromLocalFile(folder + "/bin"));
-            c.choose("general (ALT2).bat");
-            c.refresh();
-            QVERIFY(c.stage().isEmpty());
-            QCOMPARE(c.strategy(), "general.bat");
-            p.restart();
-            p.restart();
-            p.toggle();
-            QCOMPARE(p.status(), "Restarting");
-            QTRY_VERIFY(p.running());
-            QCOMPARE(fake.starts.load(), 2);
-            QCOMPARE(fake.stops.load(), 1);
-            fake.external = Run::State::Service;
-            p.toggle();
-            p.toggle();
-            QCOMPARE(p.status(), "Stopping");
-            QTRY_COMPARE(p.status(), "Service");
-            QCOMPARE(fake.stops.load(), 2);
-            QVERIFY(!p.canToggle());
-            fake.external = Run::State::Off;
-            p.checkStatus();
-            QTRY_VERIFY(p.canToggle());
-            p.toggle();
-            QTRY_VERIFY(p.running());
-        }
-        QCOMPARE(fake.stops.load(), 3);
+        const auto root = QDir::toNativeSeparators(folder);
+        const auto sys = root + "\\bin\\WinDivert64.sys";
+        QVERIFY(Flowseal::matchesDriver(root, sys));
+        QVERIFY(Flowseal::matchesDriver(root, "\\??\\" + sys));
+        QVERIFY(Flowseal::matchesDriver(root, '"' + sys.toUpper() + '"'));
+        QVERIFY(!Flowseal::matchesDriver(root, root + "\\other\\bin\\WinDivert64.sys"));
+        QVERIFY(!Flowseal::matchesDriver(root, sys + ".old"));
+        QVERIFY(!Flowseal::matchesDriver(root, sys + " --options"));
+        FakeService backend;
+        backend.snapshot = {"running", Flowseal::servicePrefix(folder + "/other") + " --test", "general.bat"};
+        Service::Request removal{"remove", backend.snapshot, {root, "general.bat", "bin/winws2.exe"}};
+        QCOMPARE(backend.perform(removal), "conflict");
+        QCOMPARE(backend.calls.load(), 0);
     }
 
-    void externalInstance()
+    void serviceFailures()
     {
+        writeFile(folder + "/general.bat", "start \"Test\" /min \"%BIN%winws2.exe\" --test");
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
         Connection c;
         FakeProcess fake;
-        ProcessController p(c, fake);
-        prepare(c, p);
+        ProcessController process(c, fake);
+        FakeService backend;
+        ServiceController service(c, process, backend);
+        prepare(c, process);
+        QTRY_VERIFY(service.canToggle());
+        backend.error = "denied";
+        backend.failAction = "start";
+        service.toggle();
+        QTRY_COMPARE(service.message(), "denied");
+        QCOMPARE(backend.steps, QStringList({"install", "start", "rollback"}));
+        QCOMPARE(service.state(), "missing");
+        backend.error.clear();
         fake.external = Run::State::External;
-        p.checkStatus();
-        QTRY_COMPARE(p.status(), "External");
-        p.toggle();
-        p.restart();
-        QCOMPARE(fake.attempts.load(), 0);
+        process.checkStatus();
+        QTRY_COMPARE(service.status(), "External");
+        service.toggle();
+        service.restart();
+        QCOMPARE(backend.calls.load(), 3);
         fake.external = Run::State::Unavailable;
-        p.checkStatus();
-        QTRY_COMPARE(p.status(), "Unavailable");
-        QVERIFY(!p.canToggle());
+        process.checkStatus();
+        QTRY_COMPARE(service.status(), "Unavailable");
+        QVERIFY(!service.canToggle());
         fake.external = Run::State::Off;
-        p.checkStatus();
-        QTRY_VERIFY(p.canToggle());
-        p.toggle();
-        fake.external = Run::State::Service; // Service appeared during file validation.
-        QTRY_COMPARE(p.status(), "Service");
-        QCOMPARE(fake.starts.load(), 0);
-        QCOMPARE(fake.stops.load(), 0);
-    }
+        process.checkStatus();
+        QTRY_VERIFY(service.canToggle());
 
-    void processErrors()
-    {
-        Connection c;
-        FakeProcess fake;
-        ProcessController p(c, fake);
-        prepare(c, p);
-        fake.launchResult = Run::State::Denied;
-        p.toggle();
-        QTRY_COMPARE(p.status(), "Denied");
-        QVERIFY(!p.locked());
-        fake.launchResult = Run::State::EarlyExit;
-        p.toggle();
-        QTRY_COMPARE(p.status(), "EarlyExit");
-        fake.launchResult = Run::State::Timeout;
-        p.toggle();
-        QTRY_COMPARE(p.status(), "Timeout");
-        fake.launchResult = Run::State::Running;
-        p.toggle();
-        QTRY_VERIFY(p.running());
-        fake.exited = true;
-        QTRY_COMPARE(p.status(), "UnexpectedExit");
-        fake.exited = false;
-        p.toggle();
-        QTRY_VERIFY(p.running());
-        fake.stopResult = Run::State::StopFailed;
-        p.restart();
-        QTRY_COMPARE(p.status(), "StopFailed");
-        QCOMPARE(fake.starts.load(), 2);
-    }
-
-    void validateBeforeStart()
-    {
-        Connection c;
-        FakeProcess fake;
-        ProcessController p(c, fake);
-        prepare(c, p);
-        writeFile(folder + "/general.bat", "replacement");
-        p.toggle();
-        QTRY_VERIFY(!p.locked());
-        QCOMPARE(c.message(), "changed");
-        QVERIFY(!p.canToggle());
-        QCOMPARE(fake.attempts.load(), 0);
-        c.choose("general.bat");
-        QTRY_VERIFY(p.canToggle());
-        p.toggle();
-        QTRY_VERIFY(p.running());
+        backend.snapshot = {"running", "other.exe", "general.bat"};
+        service.toggle(); // Foreign installation after the last poll.
+        QTRY_COMPARE(service.state(), "otherRunning");
+        QCOMPARE(service.message(), "conflict");
+        QVERIFY(!service.canToggle());
+        QVERIFY(!service.canConfigure());
+        service.remove();
+        service.setAutomatic(true);
+        QCOMPARE(backend.calls.load(), 4);
+        backend.snapshot = {"stopped", Flowseal::servicePrefix(folder) + " --test", "general.bat", true};
+        service.refresh();
+        QTRY_COMPARE(service.state(), "stopped");
+        service.toggle();
+        QTRY_COMPARE(service.state(), "running");
+        writeFile(folder + "/general.bat", "changed");
+        service.restart();
+        QTRY_COMPARE(service.message(), "changed");
+        QVERIFY(service.running());
         QVERIFY(QFile::remove(folder + "/bin/winws2.exe"));
-        p.restart();
-        QTRY_VERIFY(!p.locked());
-        QCOMPARE(c.message(), "missing");
-        QCOMPARE(fake.starts.load(), 1);
+        c.refresh();
+        QTRY_COMPARE(c.message(), "missing");
+        QVERIFY(service.canToggle());
+        QVERIFY(!service.canRestart());
+        backend.error = "failed";
+        backend.failAction = "remove";
+        service.toggle();
+        QTRY_COMPARE(service.message(), "failed");
+        QCOMPARE(service.state(), "stopped");
+        backend.error.clear();
+        service.remove();
+        QTRY_COMPARE(service.state(), "missing");
+        QCOMPARE(fake.attempts.load(), 0);
         Run::Target target{folder, "general (ALT).bat", "bin/winws2.exe"};
         QVERIFY(target.valid());
         for (const auto *name : {"general%PATH%.bat", "general&other.bat", "../general.bat", "service.bat"}) {
@@ -1014,8 +1004,12 @@ private slots:
         QSettings settings;
         settings.setValue("Interface/appearance", theme);
         settings.setValue("Interface/language", language);
+        writeFile(folder + "/service.bat", "set LOCAL_VERSION=2.0.0\n"
+            "call :youtube_ws_mode ws-disorder2 \"test\" \"\"\n"
+            "set \"YoutubeWSOptions=--test\"\nset \"YoutubeWSProfile=--test=%YoutubeWSActions%\"\n");
         for (int i = 11; i <= 30; ++i)
-            writeFile(folder + QString("/general (ALT%1).bat").arg(i), "test");
+            writeFile(folder + QString("/general (ALT%1).bat").arg(i),
+                      "start \"Test\" /min \"%BIN%winws2.exe\" --test");
 
         Connection connection;
         FakeProcess fake;
@@ -1147,27 +1141,11 @@ private slots:
         QCOMPARE(ListFiles::read(hosts, data), "");
         QCOMPARE(data.value(), original);
         QCOMPARE(fake.starts.load(), 0);
-        window->setProperty("controlTab", 2);
-        capture("service");
-        press("serviceInstall");
-        auto *confirmService = window->findChild<QObject *>("serviceReview");
-        QVERIFY(confirmService);
-        QTRY_VERIFY(confirmService->property("opened").toBool());
-        capture("install");
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!confirmService->property("visible").toBool());
-        QCOMPARE(backend.calls.load(), 0);
-        backend.snapshot = {"stopped", Flowseal::servicePrefix(folder) + " --test", connection.strategy(), true};
-        service.refresh();
-        QTRY_COMPARE(service.state(), "stopped");
-        QVERIFY(window->findChild<QQuickItem *>("servicePower")->isEnabled());
-        QVERIFY(window->findChild<QQuickItem *>("serviceRemove")->isEnabled());
-        capture("installed");
-        backend.snapshot = {"missing"};
-        service.refresh();
-        QTRY_COMPARE(service.state(), "missing");
         window->setProperty("page", 4);
         capture("settingsTop");
+        press("serviceStartup0");
+        QVERIFY(!service.automatic());
+        QCOMPARE(backend.calls.load(), 0);
         press("autoGui1");
         QVERIFY(startup.enabled());
         press("startInTray1");
@@ -1187,9 +1165,10 @@ private slots:
         QTRY_VERIFY(power->isEnabled());
         power->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(process.running());
+        QTRY_VERIFY(service.running());
         QVERIFY(restart->isVisible());
-        QVERIFY(!button->isEnabled());
+        QVERIFY(button->isEnabled());
+        QVERIFY(!service.automatic());
         capture("running");
         QTest::keyClick(window, Qt::Key_2, Qt::ControlModifier);
         QTRY_VERIFY(window->findChild<QQuickItem *>("listInput"));
@@ -1215,7 +1194,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
         QTRY_COMPARE(lists.message(), "saved");
         capture("lists");
-        QCOMPARE(fake.starts.load(), 1);
+        QCOMPARE(fake.starts.load(), 0);
         QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
         auto *search = window->findChild<QQuickItem *>("listSearch");
         QVERIFY(search && search->hasActiveFocus());
@@ -1293,16 +1272,17 @@ private slots:
         QVERIFY(power && restart);
         restart->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Return);
-        QTRY_COMPARE(fake.starts.load(), 2);
-        QTRY_VERIFY(process.running());
+        QTRY_VERIFY(!service.busy());
+        QCOMPARE(backend.steps.count("start"), 2);
+        QTRY_VERIFY(service.running());
         QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
         power->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Space);
-        QTRY_COMPARE(process.status(), "Off");
+        QTRY_COMPARE(service.state(), "missing");
         const auto center = power->mapToScene({power->width() / 2, power->height() / 2}).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
-        QCOMPARE(process.status(), "Off");
-        QCOMPARE(fake.starts.load(), 2);
+        QCOMPARE(service.status(), "Off");
+        QCOMPARE(fake.starts.load(), 0);
         fake.external = Run::State::External;
         process.checkStatus();
         QTRY_COMPARE(process.status(), "External");
@@ -1338,7 +1318,7 @@ private slots:
         capture("confirm");
         press("confirmTest");
         QTRY_COMPARE(diagnostics.message(), "done");
-        QTRY_VERIFY(process.canToggle());
+        QTRY_VERIFY(process.readyToStart());
         capture("results");
         press("diagnosticsTab2");
         capture("events");
@@ -1349,12 +1329,22 @@ private slots:
         QVERIFY(!window->property("allowClose").toBool());
         QVERIFY(toggle->property("enabled").toBool());
         QVERIFY(QMetaObject::invokeMethod(toggle, "triggered"));
-        QTRY_VERIFY(process.running());
-        QCOMPARE(fake.starts.load(), 4);
+        QTRY_VERIFY(service.running());
+        QCOMPARE(fake.starts.load(), 1);
+        QCOMPARE(backend.steps.count("start"), 3);
+        auto *choice = window->findChild<QObject *>("trayStrategy16");
+        QVERIFY(choice);
+        QVERIFY(QMetaObject::invokeMethod(choice, "triggered"));
+        QTRY_COMPARE(service.strategy(), connection.strategies().at(16));
+        QVERIFY(service.running());
+        QCOMPARE(connection.strategy(), service.strategy());
+        QCOMPARE(backend.steps.count("start"), 4);
+        QCOMPARE(fake.starts.load(), 1);
         QVERIFY(QMetaObject::invokeMethod(open, "triggered"));
         QTRY_VERIFY(window->isVisible());
         QVERIFY(QMetaObject::invokeMethod(exit, "triggered"));
         QTRY_VERIFY(!window->isVisible());
+        QVERIFY(service.running());
     }
 
     void githubSettings()

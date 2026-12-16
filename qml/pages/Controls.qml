@@ -5,7 +5,7 @@ import ZapretGui
 Item {
     id: root
     required property var model
-    required property var process
+    required property var service
     required property bool restartPending
     required property int tab
     required property string version
@@ -18,8 +18,8 @@ Item {
         if (msg === "newVersion") return Strings.controlMessages.newVersion.arg(model.latest)
         if (msg && msg !== "saved")
             return Strings.controlMessages[msg] || Strings.listMessages[msg] || Strings.messages[msg] || ""
-        if (tab === 0 && process.status === "Service") return Strings.controlMessages.service
-        if (tab === 0 && process.status === "External") return Strings.listMessages.external
+        if (tab === 0 && ["External", "otherRunning"].includes(service.status)) return Strings.listMessages.external
+        if (service.message && Strings.serviceText[service.message]) return Strings.serviceText[service.message]
         if (restartPending) return Strings.listMessages.restart
         return msg ? Strings.listMessages.saved : ""
     }
@@ -207,8 +207,8 @@ Item {
             }
             Action {
                 text: Strings.restart
-                visible: root.restartPending && !root.busy && root.ready
-                onClicked: root.process.restart()
+                visible: root.service.canRestart && root.restartPending && !root.busy && root.ready
+                onClicked: root.service.restart()
             }
         }
     }

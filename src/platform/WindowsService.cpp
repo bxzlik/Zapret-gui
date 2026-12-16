@@ -2,6 +2,7 @@
 
 #include "WindowsProcess.h"
 #include "zapret/ServiceCommand.h"
+#include "zapret/Inspection.h"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -23,7 +24,7 @@ QString failure(DWORD code = GetLastError())
     return "failed";
 }
 
-Service::Snapshot readService(SC_HANDLE service)
+Service::Snapshot readService(SC_HANDLE service, DWORD *pid = nullptr)
 {
     SERVICE_STATUS_PROCESS status{};
     DWORD size = 0;
@@ -34,6 +35,8 @@ Service::Snapshot readService(SC_HANDLE service)
     auto *config = reinterpret_cast<QUERY_SERVICE_CONFIGW *>(buffer);
     if (!QueryServiceConfigW(service, config, sizeof(buffer), &size))
         return {failure()};
+    if (pid)
+        *pid = status.dwProcessId;
     const QString display = QString::fromWCharArray(config->lpDisplayName);
     const bool managed = display.startsWith(label) && config->dwServiceType == SERVICE_WIN32_OWN_PROCESS
         && QString::fromWCharArray(config->lpServiceStartName).compare("LocalSystem", Qt::CaseInsensitive) == 0;
@@ -136,6 +139,70 @@ QString waitFor(SC_HANDLE handle, DWORD expected)
     }
     return "timeout";
 }
+
+// WinDivert 2.x uses the REFLECT layer for handle enumeration (windivertctl
+// list). Never install a driver to check it. Any event or error vetoes cleanup.
+bool driverIdle(const QString &folder)
+{
+    const auto dll = QDir::toNativeSeparators(QDir(folder).filePath("bin/WinDivert.dll")).toStdWString();
+    const auto module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module)
+        return false;
+    const auto unload = qScopeGuard([&] { FreeLibrary(module); });
+    using Open = HANDLE (*)(const char *, int, INT16, UINT64);
+    using Shutdown = BOOL (*)(HANDLE, int);
+    using Receive = BOOL (*)(HANDLE, void *, UINT, UINT *, void *);
+    const auto open = reinterpret_cast<Open>(GetProcAddress(module, "WinDivertOpen"));
+    const auto shutdown = reinterpret_cast<Shutdown>(GetProcAddress(module, "WinDivertShutdown"));
+    const auto receive = reinterpret_cast<Receive>(GetProcAddress(module, "WinDivertRecv"));
+    if (!open || !shutdown || !receive)
+        return false;
+    constexpr int reflect = 4, both = 3;
+    constexpr UINT64 sniff = 1, receiveOnly = 4, noInstall = 16;
+    const auto handle = open("true", reflect, 0, sniff | receiveOnly | noInstall);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    const auto close = qScopeGuard([&] { CloseHandle(handle); });
+    if (!shutdown(handle, both))
+        return false;
+    BYTE event[65535];
+    UINT length = 0;
+    return !receive(handle, event, sizeof(event), &length, nullptr) && GetLastError() == ERROR_NO_DATA;
+}
+
+bool releaseDriver(SC_HANDLE manager, const Service::Request &request)
+{
+    Handle driver(OpenServiceW(manager, L"WinDivert",
+        SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG | SERVICE_STOP | DELETE), CloseServiceHandle);
+    if (!driver)
+        return GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
+
+    alignas(QUERY_SERVICE_CONFIGW) BYTE buffer[8192];
+    auto *config = reinterpret_cast<QUERY_SERVICE_CONFIGW *>(buffer);
+    DWORD size = 0;
+    if (!QueryServiceConfigW(driver.get(), config, sizeof(buffer), &size)
+        || config->dwServiceType != SERVICE_KERNEL_DRIVER || config->dwStartType != SERVICE_DEMAND_START)
+        return false;
+    const auto &folder = request.target.folder;
+    if (!Flowseal::matchesDriver(folder, QString::fromWCharArray(config->lpBinaryPathName))
+        || !protectedTree(folder) || request.fingerprint.isEmpty()
+        || inspectFolder(folder, false).fingerprint != request.fingerprint)
+        return false;
+
+    SERVICE_STATUS status{};
+    if (!QueryServiceStatus(driver.get(), &status))
+        return false;
+    if (status.dwCurrentState == SERVICE_RUNNING) {
+        if (WindowsProcess().probe() != Run::State::Off || !driverIdle(folder)
+            || !ControlService(driver.get(), SERVICE_CONTROL_STOP, &status)
+            || !waitFor(driver.get(), SERVICE_STOPPED).isEmpty())
+            return false;
+    } else if (status.dwCurrentState != SERVICE_STOPPED) {
+        return false;
+    }
+    // WinDivert normally marks its own driver service for deletion at startup.
+    return DeleteService(driver.get()) || GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE;
+}
 } // namespace
 
 Service::Snapshot WindowsService::inspect() const
@@ -150,23 +217,9 @@ Service::Snapshot WindowsService::inspect() const
     return readService(service.get());
 }
 
-QString WindowsService::apply(const Service::Request &request)
+QString WindowsService::perform(const Service::Request &request)
 {
-    const auto &action = request.action;
-    const bool install = action == "install";
-    const bool configure = install || action == "reinstall";
-    const auto &folder = request.target.folder;
-    if (action == "auto" && !protectedTree(folder))
-        return "unsafe";
-    if (configure || action == "start") {
-        if (!protectedTree(folder))
-            return "unsafe";
-        QString checked;
-        if (!Flowseal::serviceCommand(request.target, request.fingerprint, checked).isEmpty()
-            || checked != request.command)
-            return "changed";
-    }
-    // Serialize with manual sessions in other Windows sessions as well.
+    // Serialize with diagnostic tests and service changes in other Windows sessions as well.
     std::unique_ptr<void, decltype(&CloseHandle)> guard(
         CreateMutexW(nullptr, FALSE, L"Global\\ZapretGUI.ManualSession"), CloseHandle);
     if (!guard)
@@ -175,6 +228,25 @@ QString WindowsService::apply(const Service::Request &request)
     if (acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
         return "conflict";
     const auto release = qScopeGuard([&] { ReleaseMutex(guard.get()); });
+    return Backend::perform(request);
+}
+
+QString WindowsService::apply(const Service::Request &request)
+{
+    const auto &action = request.action;
+    const bool install = action == "install";
+    const bool configure = install || action == "reinstall";
+    const auto &folder = request.target.folder;
+    if (action == "auto" && !protectedTree(folder))
+        return "unsafe";
+    if (configure || action == "start" || (action == "stop" && !request.command.isEmpty())) {
+        if (!protectedTree(folder))
+            return "unsafe";
+        QString checked;
+        if (!Flowseal::serviceCommand(request.target, request.fingerprint, checked).isEmpty()
+            || checked != request.command)
+            return "changed";
+    }
     if ((configure || action == "start") && WindowsProcess().probe() != Run::State::Off)
         return "conflict";
     Handle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | (install ? SC_MANAGER_CREATE_SERVICE : 0)),
@@ -189,34 +261,49 @@ QString WindowsService::apply(const Service::Request &request)
         if (auto error = Flowseal::initializeLists(folder); !error.isEmpty())
             return error;
         Handle created(CreateServiceW(manager.get(), L"zapret", display.c_str(), SERVICE_QUERY_STATUS,
-            SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, command.c_str(),
+            SERVICE_WIN32_OWN_PROCESS, request.automatic ? SERVICE_AUTO_START : SERVICE_DEMAND_START,
+            SERVICE_ERROR_NORMAL, command.c_str(),
             nullptr, nullptr, nullptr, nullptr, nullptr), CloseServiceHandle);
         return created ? QString() : failure();
     }
 
-    const DWORD access = action == "remove" ? DELETE : action == "start" ? SERVICE_START
+    const bool removing = action == "remove" || action == "rollback";
+    const DWORD access = removing ? DELETE : action == "start" ? SERVICE_START
         : action == "stop" ? SERVICE_STOP : SERVICE_CHANGE_CONFIG;
     Handle service(OpenServiceW(manager.get(), L"zapret", SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG | access),
                    CloseServiceHandle);
     if (!service)
         return failure();
-    const auto current = readService(service.get());
+    DWORD pid = 0;
+    const auto current = readService(service.get(), &pid);
     if (current != request.expected || !current.belongsTo(folder))
         return "conflict";
     if (action == "stop" && current.state == "running") {
+        // SCM may report STOPPED before the executable releases its driver handles.
+        std::unique_ptr<void, decltype(&CloseHandle)> process(
+            pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr, CloseHandle);
         SERVICE_STATUS status{};
         if (!ControlService(service.get(), SERVICE_CONTROL_STOP, &status))
             return failure();
-        return waitFor(service.get(), SERVICE_STOPPED);
+        auto error = waitFor(service.get(), SERVICE_STOPPED);
+        if (error.isEmpty() && process && WaitForSingleObject(process.get(), 5000) != WAIT_OBJECT_0)
+            return "timeout";
+        return error;
     }
-    if (current.state != "stopped")
-        return "conflict";
-    if (action == "remove")
-        return DeleteService(service.get()) ? QString() : failure();
     if (action == "manual" || action == "auto")
         return ChangeServiceConfigW(service.get(), SERVICE_NO_CHANGE,
             action == "auto" ? SERVICE_AUTO_START : SERVICE_DEMAND_START, SERVICE_NO_CHANGE,
             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) ? QString() : failure();
+    if (current.state != "stopped")
+        return "conflict";
+    if (removing) {
+        if (!DeleteService(service.get()))
+            return failure();
+        service.reset();
+        if (action == "remove" && !releaseDriver(manager.get(), request))
+            return "driverKept";
+        return {};
+    }
     if (auto error = Flowseal::initializeLists(folder); !error.isEmpty())
         return error;
     if (action == "reinstall")

@@ -85,7 +85,7 @@ void DiagnosticsController::refresh()
 bool DiagnosticsController::available() const
 {
     return m_service.state() == "missing" && !m_service.busy() && m_connection.version() == "2.0.0"
-        && m_connection.executable() == "bin/winws2.exe" && m_process.canToggle() && !m_process.running();
+        && m_connection.executable() == "bin/winws2.exe" && m_process.readyToStart();
 }
 
 void DiagnosticsController::prepare(bool all, bool dpi)

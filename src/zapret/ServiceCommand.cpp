@@ -7,6 +7,16 @@
 #include <QRegularExpression>
 
 namespace Flowseal {
+bool matchesDriver(const QString &folder, QString path)
+{
+    if (path.startsWith('"') && path.endsWith('"'))
+        path = path.mid(1, path.size() - 2);
+    if (path.startsWith("\\??\\") || path.startsWith("\\\\?\\"))
+        path.remove(0, 4);
+    return !folder.isEmpty() && QDir::fromNativeSeparators(path).compare(
+        QDir(folder).filePath("bin/WinDivert64.sys"), Qt::CaseInsensitive) == 0;
+}
+
 QString servicePrefix(const QString &folder)
 {
     return '"' + QDir::toNativeSeparators(QDir(folder).filePath("bin/winws2.exe")) + "\" --chdir";

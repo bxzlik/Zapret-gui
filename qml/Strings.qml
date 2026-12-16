@@ -11,13 +11,16 @@ QtObject {
     readonly property string theme: ru ? "Тема" : "Theme"
     readonly property string disconnected: ru ? "Не подключено" : "Disconnected"
     readonly property string choose: ru ? "Выбрать папку" : "Choose folder"
-    readonly property string start: ru ? "Запустить Zapret" : "Start Zapret"
-    readonly property string stop: ru ? "Остановить Zapret" : "Stop Zapret"
+    readonly property string start: ru ? "Включить Zapret" : "Turn on Zapret"
+    readonly property string stop: ru ? "Выключить Zapret и удалить службу" : "Turn off Zapret and remove service"
     readonly property string restart: ru ? "Перезапустить" : "Restart"
     readonly property var states: ({
         Testing: ru ? "Идёт тестирование" : "Testing strategies",
         Detecting: ru ? "Проверяем состояние…" : "Checking status…",
         Off: ru ? "Выключен" : "Off",
+        stopped: ru ? "Служба остановлена" : "Service stopped",
+        otherRunning: ru ? "Работает другая служба Zapret" : "Another Zapret service is running",
+        otherStopped: ru ? "Установлена другая служба Zapret" : "Another Zapret service is installed",
         Starting: ru ? "Запускаем…" : "Starting…",
         Running: ru ? "Работает" : "Running",
         Stopping: ru ? "Останавливаем…" : "Stopping…",
@@ -35,7 +38,8 @@ QtObject {
     })
     readonly property var runHints: ({
         External: ru ? "Остановите другой экземпляр, чтобы запустить выбранную стратегию." : "Stop the other instance to start this strategy.",
-        Service: ru ? "Ручной запуск будет доступен после остановки службы." : "Manual start is available once the service stops.",
+        otherRunning: ru ? "GUI управляет только своей службой из подключённой папки." : "Only a service installed by this GUI from the connected folder can be managed.",
+        otherStopped: ru ? "Подключите папку службы GUI или удалите стороннюю службу через её менеджер." : "Connect the GUI service folder or remove the other service using its manager.",
         Unavailable: ru ? "Не удалось проверить службу или процессы. Проверка повторится автоматически." : "Could not check the service or processes. Retrying automatically.",
         InvalidPath: ru ? "Выберите локальную папку и BAT без спецсимволов." : "Choose a local folder and a BAT name without special characters.",
         EarlyExit: ru ? "Проверьте сборку или выберите другую стратегию." : "Check the release or try a different strategy.",
@@ -121,7 +125,7 @@ QtObject {
     })
     readonly property string listsHint: ru ? "Здесь появятся домены, IP-адреса и исключения из папки Zapret." : "Domains, IP addresses and exclusions from your Zapret folder will appear here."
     readonly property string controlsTitle: ru ? "Управление недоступно" : "Controls unavailable"
-    readonly property var controlTabs: ru ? ["Фильтры", "Обновления", "Служба"] : ["Filters", "Updates", "Service"]
+    readonly property var controlTabs: ru ? ["Фильтры", "Обновления"] : ["Filters", "Updates"]
     readonly property string trayTitle: ru ? "Окно и трей" : "Window and tray"
     readonly property string startup: ru ? "Запуск GUI при входе в Windows" : "Start GUI at Windows sign-in"
     readonly property string startupError: ru ? "Проверьте ZapretStartup.exe и запись автозапуска ZapretGUI." : "Check ZapretStartup.exe and the ZapretGUI startup entry."
@@ -136,39 +140,24 @@ QtObject {
     readonly property string exitGui: ru ? "Выйти из Zapret GUI" : "Exit Zapret GUI"
     readonly property string strategy: ru ? "Стратегия" : "Strategy"
     readonly property string serviceTitle: ru ? "Служба Zapret" : "Zapret service"
-    readonly property string serviceMode: ru ? "Запуск службы" : "Service startup"
-    readonly property string selected: ru ? "Выбрано на главной" : "Selected on Home"
-    readonly property string installed: ru ? "В службе" : "Installed strategy"
-    readonly property var serviceActions: ({
-        install: ru ? "Установить" : "Install",
-        reinstall: ru ? "Переустановить" : "Reinstall",
-        remove: ru ? "Удалить" : "Remove",
-        start: ru ? "Запустить" : "Start",
-        stop: ru ? "Остановить" : "Stop",
-        auto: ru ? "Автоматически" : "Automatic",
-        manual: ru ? "Вручную" : "Manual"
-    })
-    readonly property var serviceConfirm: ({
-        install: ru ? "Служба будет запускаться от имени системы при загрузке Windows. Запустить её сейчас можно отдельно. Недостающие пользовательские списки будут созданы." : "The service will run as LocalSystem at boot. Start it separately to run now. Missing user lists will be created.",
-        reinstall: ru ? "Заменить стратегию и параметры службы? Режим запуска сохранится. Недостающие пользовательские списки будут созданы." : "Replace the service strategy and settings? Startup mode will be preserved. Missing user lists will be created.",
-        remove: ru ? "Удалить остановленную службу Zapret? Файлы сборки и WinDivert сохранятся." : "Remove the stopped Zapret service? Release files and WinDivert will be kept.",
-        start: ru ? "Запустить службу от имени системы? Она продолжит работу после выхода из GUI." : "Start the service as LocalSystem? It will keep running after you exit the GUI.",
-        stop: ru ? "Остановить службу для всех пользователей? Режим запуска сохранится." : "Stop the service for all users? Startup mode will be preserved.",
-        auto: ru ? "Запускать службу от имени системы при загрузке Windows?" : "Start the service as LocalSystem at Windows boot?",
-        manual: ru ? "Отключить запуск службы при загрузке Windows?" : "Disable service startup at Windows boot?"
-    })
+    readonly property string serviceMode: ru ? "Запуск Zapret при загрузке Windows" : "Start Zapret at Windows boot"
+    readonly property string nextInstall: ru ? "Настройка применится при следующем включении Zapret." : "Applies the next time you turn on Zapret."
+    readonly property string autoOn: ru ? "Автозапуск включён" : "Autostart on"
+    readonly property string autoOff: ru ? "Автозапуск выключен" : "Autostart off"
+    readonly property string installAuto: ru ? "При включении установится служба с автозапуском." : "Turning on installs a service that starts with Windows."
+    readonly property string installManual: ru ? "При включении установится служба без автозапуска." : "Turning on installs a service without autostart."
+    readonly property string removeStopped: ru ? "Удалить службу" : "Remove service"
     readonly property var serviceText: ({
         checking: states.Detecting,
         missing: ru ? "Не установлена" : "Not installed",
         stopped: ru ? "Остановлена" : "Stopped",
         running: states.Running,
         pending: ru ? "Переходное состояние" : "Changing state",
-        otherRunning: ru ? "Работает другая служба Zapret" : "Another Zapret service is running",
-        otherStopped: ru ? "Установлена другая служба Zapret" : "Another Zapret service is installed",
+        otherRunning: states.otherRunning,
+        otherStopped: states.otherStopped,
         unsupported: ru ? "Для установки нужна сборка Flowseal 2.0.0." : "Installation requires Flowseal 2.0.0.",
-        busy: ru ? "Сначала остановите ручной экземпляр Zapret." : "Stop the manual Zapret instance first.",
-        choose: ru ? "Выберите стратегию на главной." : "Select a strategy on Home.",
-        outdated: ru ? "Параметры отличаются. Переустановите службу для выбранной стратегии." : "Settings differ. Reinstall the service to use the selected strategy.",
+        driverKept: ru ? "Служба Zapret удалена. WinDivert занят или его безопасное отключение не подтверждено." : "Zapret service removed. WinDivert is in use or its safe removal could not be verified.",
+        cleanup: ru ? "Запуск не удался. Проверьте состояние службы и удалите её вручную." : "Startup failed. Check the service status and remove it manually.",
         changed: ru ? "Сборка изменилась. Проверьте папку на главной." : "Release changed. Check the folder on Home.",
         unsafe: ru ? "Нужна защищённая папка. Скопируйте доверенную сборку в Program Files с правами администратора и подключите её заново." : "A protected folder is required. Copy the trusted release to Program Files as administrator and reconnect it.",
         format: ru ? "Не удалось прочитать параметры стратегии Flowseal 2.0.0." : "Could not read the Flowseal 2.0.0 strategy settings.",
@@ -183,7 +172,7 @@ QtObject {
     readonly property var gameOptions: [ru ? "Выкл." : "Off", "TCP + UDP", "TCP", "UDP"]
     readonly property var wsOptions: [ru ? "Выкл." : "Off", "ws-fake", "ws-disorder", "ws-disorder2"]
     readonly property var ipOptions: ru ? ["По списку", "Нет", "Любой"] : ["List", "None", "Any"]
-    readonly property var checkOptions: ru ? ["Вручную", "При запуске"] : ["Manual", "On start"]
+    readonly property var checkOptions: ru ? ["Вручную", "При запуске BAT"] : ["Manual", "On BAT launch"]
     readonly property string portTitle: ru ? "Порты Game Filter" : "Game Filter ports"
     readonly property string portHint: ru ? "Порты от 1 до 65535 и диапазоны через запятую, например 1024-1934,1936-65535."
                                           : "Enter ports from 1 to 65535 and ranges separated by commas, e.g. 1024-1934,1936-65535."
@@ -215,8 +204,7 @@ QtObject {
         network: ru ? "Не удалось получить данные с GitHub. Повторите попытку." : "Could not reach GitHub. Try again.",
         current: ru ? "Установлена актуальная версия Flowseal." : "Flowseal is up to date.",
         newVersion: ru ? "Доступен Flowseal %1." : "Flowseal %1 is available.",
-        backup: ru ? "Не удалось создать резервную копию." : "Could not create a backup.",
-        service: ru ? "Для применения может потребоваться переустановка службы." : "You may need to reinstall the service to apply changes."
+        backup: ru ? "Не удалось создать резервную копию." : "Could not create a backup."
     })
     readonly property string controlsHint: ru ? "Настройки фильтров и службы зависят от версии подключённой сборки." : "Filter and service settings depend on the connected release."
     readonly property var diagnosticTabs: ru ? ["Обзор", "Тесты", "Журнал"] : ["Overview", "Tests", "Log"]

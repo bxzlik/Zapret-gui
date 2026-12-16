@@ -4,6 +4,7 @@ import ZapretGui
 SettingsScroll {
     id: scroll
     required property var startup
+    required property var service
     section: body
     Component.onCompleted: startup.refresh()
     Column {
@@ -32,6 +33,30 @@ SettingsScroll {
                     current: Ui.preferences.language
                     onChosen: index => Ui.preferences.language = index
                 }
+            }
+        }
+
+        SettingsGroup {
+            title: Strings.serviceTitle
+            SettingRow {
+                title: Strings.serviceMode
+                Segmented {
+                    objectName: "serviceStartup"
+                    options: Strings.switches
+                    enabled: scroll.service.canConfigure
+                    current: Number(scroll.service.automatic)
+                    onChosen: index => scroll.service.setAutomatic(index === 1)
+                }
+            }
+            Text {
+                width: parent.width
+                text: scroll.service.busy ? Strings.working
+                    : Strings.serviceText[scroll.service.message] || Strings.messages[scroll.service.message]
+                    || (scroll.service.state === "missing" ? Strings.nextInstall
+                        : Strings.serviceText[scroll.service.state])
+                color: Ui.muted
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
             }
         }
 

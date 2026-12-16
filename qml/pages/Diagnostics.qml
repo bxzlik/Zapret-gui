@@ -37,7 +37,7 @@ SettingsScroll {
     readonly property string reason: connection.version !== "2.0.0" || !connection.strategy ? t.unsupported
             : service.state !== "missing" ? (service.state === "checking" ? Strings.states.Detecting
             : ["denied", "failed"].includes(service.state) ? Strings.serviceText[service.state] : t.installed)
-            : !process.canToggle || process.running ? t.idle : ""
+            : !process.readyToStart ? t.idle : ""
     readonly property int best: {
         if (stage || scores.length < 2) return -1
         let winner = -1

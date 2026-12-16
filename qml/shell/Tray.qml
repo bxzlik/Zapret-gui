@@ -5,9 +5,10 @@ import ZapretGui
 Native.SystemTrayIcon {
     id: tray
     required property var host
-    readonly property var process: host.process
+    readonly property var service: host.service
+    readonly property string selected: service.running ? service.strategy : connection.strategy
     readonly property var connection: host.connection
-    readonly property string status: process.status
+    readonly property string status: service.status
     property string previous: ""
     visible: host.nativeTray && available
     icon.source: "qrc:/assets/tray.svg"
@@ -26,6 +27,16 @@ Native.SystemTrayIcon {
             showMessage("Zapret GUI", Strings.states[status])
     }
 
+    property Connections alerts: Connections {
+        target: tray.service
+        function onChanged() {
+            if (tray.service.message && tray.visible && !tray.host.active && Ui.preferences.notifications
+                    && tray.supportsMessages && tray.service.message !== tray.lastError)
+                tray.showMessage("Zapret GUI", Strings.serviceText[tray.service.message] || Strings.messages[tray.service.message])
+            tray.lastError = tray.service.message
+        }
+    }
+    property string lastError: ""
     menu: Native.Menu {
         Native.MenuItem {
             objectName: "trayOpen"
@@ -36,28 +47,28 @@ Native.SystemTrayIcon {
         Native.MenuItem { enabled: false; text: Strings.states[tray.status] }
         Native.MenuItem {
             objectName: "trayToggle"
-            text: tray.process.running ? Strings.stop : Strings.start
-            enabled: tray.host.trayCanChange && tray.process.canToggle
-            onTriggered: if (enabled) tray.process.toggle()
+            text: tray.service.running ? Strings.stop : Strings.start
+            enabled: tray.host.trayCanChange && tray.service.canToggle
+            onTriggered: if (enabled) tray.service.toggle()
         }
         Native.MenuItem {
             text: Strings.restart
-            enabled: tray.host.trayCanChange && tray.process.running
-            onTriggered: if (enabled) tray.process.restart()
+            enabled: tray.host.trayCanChange && tray.service.canRestart
+            onTriggered: if (enabled) tray.service.restart()
         }
         Native.Menu {
             id: choices
             title: Strings.strategy
-            enabled: tray.host.trayCanChange && !tray.process.locked && tray.connection.strategies.length > 0
+            enabled: tray.host.trayCanChange && !tray.host.process.locked && tray.connection.strategies.length > 0
             Instantiator {
                 model: tray.connection.strategies
                 delegate: Native.MenuItem {
                     required property int index
                     required property string modelData
                     objectName: "trayStrategy" + index
-                    text: (tray.connection.strategy === modelData ? "✓  " : "") + modelData.replace(/&/g, "&&")
-                    onTriggered: if (choices.enabled && tray.connection.strategy !== modelData)
-                                     tray.connection.choose(modelData)
+                    text: (tray.selected === modelData ? "✓  " : "") + modelData.replace(/&/g, "&&")
+                    onTriggered: if (choices.enabled && tray.selected !== modelData)
+                                     tray.service.choose(modelData)
                 }
                 onObjectAdded: (index, item) => choices.insertItem(index, item)
                 onObjectRemoved: (index, item) => choices.removeItem(item)

@@ -7,7 +7,7 @@ Item {
     id: root
     required property var model
     required property string folder
-    required property var process
+    required property var service
     required property bool restartPending
     readonly property bool pendingInput: input.text.trim().length > 0
     readonly property bool needsGuard: model.dirty || pendingInput || model.busy || confirm.visible
@@ -49,9 +49,10 @@ Item {
             return (model.errorLine ? Strings.line + model.errorLine + " · " : "") + messages[model.message]
         if (model.dirty && !model.canSave) return messages.empty
         if (model.dirty) return Strings.draft
+        if (service.message && Strings.serviceText[service.message]) return Strings.serviceText[service.message]
         if (restartPending && !pendingInput) return messages.restart
         if (model.message === "saved")
-            return ["Service", "External"].includes(process.status) ? messages.external : messages.saved
+            return ["Service", "External", "otherRunning"].includes(service.status) ? messages.external : messages.saved
         if (model.missing) return messages.missing
         return group ? messages.main : ""
     }
@@ -291,13 +292,13 @@ Item {
         Action {
             id: apply
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-            visible: root.needsReload || (root.restartPending && !root.model.dirty && !root.pendingInput)
+            visible: root.needsReload || (root.service.canRestart && root.restartPending && !root.model.dirty && !root.pendingInput)
             width: visible ? implicitWidth : 0
             enabled: !root.model.busy
             text: root.needsReload ? Strings.readAgain : Strings.restart
             onClicked: {
                 if (root.needsReload) root.chooseFile(root.model.indexOfFile)
-                else root.process.restart()
+                else root.service.restart()
             }
         }
     }

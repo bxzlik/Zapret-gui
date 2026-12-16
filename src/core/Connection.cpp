@@ -1,17 +1,11 @@
 #include "Connection.h"
 
 #include <QNetworkReply>
-#include <QStandardPaths>
 #include <QtConcurrentRun>
 
 Connection::Connection(const QString &releaseDirectory)
     : m_releaseDirectory(releaseDirectory)
 {
-    if (m_releaseDirectory.isEmpty()) {
-        const auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-        if (!base.isEmpty())
-            m_releaseDirectory = base + "/releases";
-    }
     m_settings.beginGroup("Interface");
     m_folder = m_settings.value("folder").toUrl().toLocalFile();
     connect(&m_worker, &QFutureWatcher<Inspection>::finished, this, [this] {
@@ -55,11 +49,16 @@ void Connection::choose(const QString &name)
         scan(m_folder, name);
 }
 
-void Connection::verifyForRun()
+void Connection::rememberStrategy(const QString &name)
 {
-    Q_ASSERT(m_stage.isEmpty() && !m_strategy.isEmpty());
-    m_locked = true;
-    scan(m_folder, m_strategy);
+    if (!m_active.strategies.contains(name))
+        return;
+    m_strategy = name;
+    m_settings.setValue("strategy", name);
+    m_settings.sync();
+    m_message = m_settings.status() == QSettings::NoError ? "" : "settings";
+    m_detail.clear();
+    emit changed();
 }
 
 void Connection::scan(const QString &path, const QString &choice)
@@ -87,7 +86,7 @@ void Connection::finish(Inspection result)
             m_strategy.clear();
         }
     } else {
-        const auto expected = m_locked ? m_active.fingerprint : m_settings.value("fingerprint").toString();
+        const auto expected = m_settings.value("fingerprint").toString();
         const bool same = m_rechecking && result.fingerprint == expected;
         const auto candidate = m_choice.isEmpty() ? m_settings.value("strategy").toString() : m_choice;
         m_strategy = same && result.strategies.contains(candidate) ? candidate : QString();
@@ -108,10 +107,7 @@ void Connection::finish(Inspection result)
     }
     m_rechecking = false;
     m_choice.clear();
-    const bool verifying = m_locked;
     emit changed();
-    if (verifying)
-        emit verifiedForRun(!*m_cancelled && !m_strategy.isEmpty());
 }
 
 void Connection::cancel()

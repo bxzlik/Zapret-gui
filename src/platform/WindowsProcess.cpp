@@ -38,8 +38,7 @@ State createStrategy(HANDLE job, const Run::Target &target)
         return State::LaunchFailed;
     const auto cmd = std::wstring(system) + L"\\cmd.exe";
     auto command = L"\"" + cmd + L"\" /d /v:off /s /c \"";
-    if (target.testing)
-        command += L"set \"NO_UPDATE_CHECK=1\" && ";
+    command += L"set \"NO_UPDATE_CHECK=1\" && ";
     command += L"\".\\" + target.strategy.toStdWString() + L"\"\"";
     const auto directory = target.folder.toStdWString();
 
@@ -154,10 +153,10 @@ State WindowsProcess::probe() const
 State WindowsProcess::run(const Run::Target &target, const std::atomic_bool &stop,
                           const std::function<void()> &ready)
 {
-    if (!target.valid())
+    if (!target.testing || !target.valid())
         return State::InvalidPath;
 
-    // Serialize manual sessions across GUI instances. Never adopt an existing process.
+    // Only confirmed diagnostic tests may execute scripts.
     Handle guard(CreateMutexW(nullptr, FALSE, L"Global\\ZapretGUI.ManualSession"), CloseHandle);
     if (!guard)
         return State::Unavailable;
@@ -168,11 +167,9 @@ State WindowsProcess::run(const Run::Target &target, const std::atomic_bool &sto
     const auto existing = probe();
     if (existing != State::Off || stop)
         return existing;
-    if (target.testing) {
-        const auto service = serviceState(true);
-        if (service != State::Off)
-            return service;
-    }
+    const auto service = serviceState(true);
+    if (service != State::Off)
+        return service;
 
     Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};

@@ -34,8 +34,8 @@ public:
     QString executable() const { return m_active.executable; }
     QString fingerprint() const { return m_active.fingerprint; }
 
-    void verifyForRun();
-    void lockForTests() { m_locked = true; }
+    void rememberStrategy(const QString &name);
+    void lockForOperation() { m_locked = true; }
     void releaseRun() { m_locked = false; }
 
     Q_INVOKABLE void check(const QUrl &url);
@@ -46,7 +46,6 @@ public:
 
 signals:
     void changed();
-    void verifiedForRun(bool valid);
 
 private:
     void scan(const QString &path, const QString &choice = {});

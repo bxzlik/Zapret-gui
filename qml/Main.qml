@@ -45,12 +45,12 @@ Window {
     }
     Tray { id: tray; host: window }
     readonly property bool managing: page === 2 && connected && connection.stage === ""
-                                     && (!process.locked || process.running)
+                                     && !process.locked
     property int controlTab: 0
     property int diagnosticsTab: 0
     readonly property bool connected: connection.strategies.length > 0
     readonly property bool editing: page === 1 && connected && connection.stage === ""
-                                    && (!process.locked || process.running)
+                                    && !process.locked
     property bool allowClose: false
     property bool restartPending: false
     function navigate(index) {
@@ -78,18 +78,19 @@ Window {
         }
     }
     Connections {
-        target: window.process
+        target: window.service
+        function onRestarted() { window.restartPending = false }
         function onChanged() {
-            if (!window.process.running) window.restartPending = false
+            if (!window.service.running) window.restartPending = false
         }
     }
     Connections {
         target: window.lists
-        function onSaved() { window.restartPending = window.process.running }
+        function onSaved() { window.restartPending = window.service.running }
     }
     Connections {
         target: window.controls
-        function onSaved() { window.restartPending = window.process.running }
+        function onSaved() { window.restartPending = window.service.running }
     }
     required property var chrome
     property int page: 0
@@ -176,10 +177,7 @@ Window {
             id: content
             anchors { top: heading.bottom; bottom: parent.bottom; left: heading.left; right: heading.right }
             sourceComponent: [home, window.editing ? editor : empty,
-                              window.managing ? (window.controlTab === 2 ? serviceView : management)
-                              : !window.connected && !window.connection.stage
-                                && ["running", "stopped", "otherRunning", "otherStopped"].includes(window.service.state)
-                                ? serviceView : empty,
+                              window.managing ? management : empty,
                               diagnostics, settings][window.page]
             onLoaded: enter.restart()
             NumberAnimation {
@@ -198,6 +196,7 @@ Window {
         Home {
             connection: window.connection
             process: window.process
+            service: window.service
             onBrowse: picker.open()
         }
     }
@@ -206,20 +205,18 @@ Window {
         Lists {
             model: window.lists
             folder: window.connection.folder
-            process: window.process
+            service: window.service
+            enabled: !window.service.busy
             restartPending: window.restartPending
         }
-    }
-    Component {
-        id: serviceView
-        ServicePage { model: window.service; connection: window.connection; process: window.process }
     }
     Component {
         id: management
         Controls {
             model: window.controls
             tab: window.controlTab
-            process: window.process
+            service: window.service
+            enabled: !window.service.busy
             restartPending: window.restartPending
             version: window.connection.version
             Component.onCompleted: model.open(window.connection.folder, version)
@@ -241,7 +238,7 @@ Window {
             tab: window.diagnosticsTab
         }
     }
-    Component { id: settings; SettingsPage { startup: window.startup } }
+    Component { id: settings; SettingsPage { startup: window.startup; service: window.service } }
     FolderDialog {
         id: picker
         title: Strings.folder

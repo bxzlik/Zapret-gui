@@ -47,7 +47,7 @@ qt_add_executable(ZapretGUI WIN32 src/main.cpp src/WindowChrome.cpp src/WindowCh
     src/platform/WindowsService.cpp
     src/platform/WindowsProcess.cpp)
 add_dependencies(ZapretGUI ZapretStartup)
-target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32 advapi32)
+target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32 advapi32 ole32 uuid)
 target_compile_definitions(ZapretGUI PRIVATE APP_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_link_options(ZapretGUI PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
@@ -71,7 +71,6 @@ set(qml_files
     qml/kit/SignalArt.qml
     qml/shell/TitleBar.qml
     qml/shell/Tray.qml
-    qml/pages/ServicePage.qml
     qml/shell/Rail.qml
     qml/pages/Home.qml
     qml/pages/Lists.qml

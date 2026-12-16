@@ -19,6 +19,7 @@
 #include <QSysInfo>
 #include <QWindow>
 #include <qt_windows.h>
+#include <shlobj.h>
 
 class Platform final : public QObject
 {
@@ -60,7 +61,13 @@ int main(int argc, char *argv[])
     app.setFont(font);
 
     Platform platform;
-    Connection connection;
+    PWSTR programs = nullptr;
+    QString releases;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programs))) {
+        releases = QDir::fromNativeSeparators(QString::fromWCharArray(programs)) + "/ZapretGUI/releases";
+        CoTaskMemFree(programs);
+    }
+    Connection connection(releases);
     wchar_t system[MAX_PATH]{};
     const auto length = GetSystemDirectoryW(system, MAX_PATH);
     FlowsealController controls(length && length < MAX_PATH

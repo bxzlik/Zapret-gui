@@ -5,22 +5,31 @@ Item {
     id: home
     required property var connection
     required property var process
+    required property var service
     signal browse()
     readonly property bool connected: connection.strategies.length > 0
     readonly property bool busy: connection.stage !== "" && !process.locked
-    readonly property bool showPower: connected && !busy
+    readonly property bool showPower: (connected || service.installed) && !busy
+    readonly property bool canChoose: !process.locked && !service.busy && connected
+    readonly property string selected: service.running ? service.strategy : connection.strategy
     readonly property bool hasPath: connection.folder !== ""
     readonly property bool warning: connected && /[^\x20-\x7e]|[!%&^()]/.test(connection.folder)
-    readonly property string feedback: connection.message
-        ? Strings.messages[connection.message] + (connection.detail ? " — " + connection.detail : "")
-        : Strings.runHints[process.status] || (warning && !process.locked ? Strings.pathHint : "")
+    readonly property string feedback: {
+        if (service.message) return Strings.serviceText[service.message] || Strings.messages[service.message] || ""
+        if (connection.message)
+            return Strings.messages[connection.message] + (connection.detail ? " — " + connection.detail : "")
+        if (["denied", "failed", "deleting"].includes(service.state)) return Strings.serviceText[service.state]
+        if (connected && connection.version !== "2.0.0") return Strings.serviceText.unsupported
+        if (service.running && !connection.strategy) return Strings.messages.changed
+        return Strings.runHints[service.status] || (warning && !process.locked ? Strings.pathHint : "")
+    }
 
     Column {
         anchors.centerIn: parent
         anchors.verticalCenterOffset: home.connected ? -4 : -10
         width: parent.width
         SignalArt {
-            visible: !home.connected && !home.hasPath && !home.feedback
+            visible: !home.showPower && !home.hasPath && !home.feedback
             width: parent.width
             height: Math.max(156, Math.min(210, home.height - 220))
         }
@@ -42,9 +51,9 @@ Item {
                     height: width
                     glyph: "power"
                     glyphSize: 50
-                    primary: process.running
-                    enabled: process.canToggle
-                    Accessible.name: process.running ? Strings.stop : Strings.start
+                    primary: service.running
+                    enabled: service.canToggle
+                    Accessible.name: service.running ? Strings.stop : Strings.start
                     background: Rectangle {
                         radius: width / 2
                         color: power.primary ? Ui.accent : power.hovered ? Ui.hover : Ui.control
@@ -55,7 +64,7 @@ Item {
                     onClicked: {
                         if (powerGuard.running) return
                         powerGuard.start()
-                        process.toggle()
+                        service.toggle()
                     }
                 }
             }
@@ -64,9 +73,9 @@ Item {
             objectName: "greeting"
             anchors.horizontalCenter: parent.horizontalCenter
             text: home.busy ? Strings.messages[connection.stage]
-                : home.connected ? Strings.states[process.status]
+                : home.showPower ? Strings.states[service.status]
                 : Strings.setup
-            font.pixelSize: home.busy || home.connected ? 22 : 26
+            font.pixelSize: home.busy || home.showPower ? 22 : 26
             font.bold: true
             color: Ui.text
         }
@@ -76,7 +85,10 @@ Item {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            text: home.connected ? Strings.strategies + "  ·  " + connection.strategies.length : Strings.guidance
+            text: !home.showPower ? Strings.guidance
+                : service.installed ? Strings.serviceTitle + "  ·  " + (service.automatic ? Strings.autoOn : Strings.autoOff)
+                : connection.strategy && service.status === "Off" ? (service.automatic ? Strings.installAuto : Strings.installManual)
+                : Strings.strategies + "  ·  " + connection.strategies.length
             font.pixelSize: 15
             color: Ui.muted
         }
@@ -108,11 +120,11 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             Action {
                 objectName: "strategy"
-                enabled: !process.locked
+                enabled: home.canChoose
                 width: parent.width
                 maxLabelWidth: width - 58
-                text: connection.strategy || Strings.selectBat
-                primary: !connection.strategy
+                text: home.selected || Strings.selectBat
+                primary: !home.selected
                 ink: primary ? Ui.accentText : Ui.text
                 opacity: 1
                 Accessible.name: Strings.strategies + " " + text
@@ -121,7 +133,7 @@ Item {
                 Text {
                     anchors { right: parent.right; rightMargin: 15; verticalCenter: parent.verticalCenter }
                     text: "⌄"
-                    visible: !process.locked
+                    visible: home.canChoose
                     color: parent.ink
                 }
             }
@@ -135,8 +147,8 @@ Item {
                 y: -height - 5
                 transformOrigin: Item.Bottom
                 options: connection.strategies
-                current: options.indexOf(connection.strategy)
-                onChosen: index => connection.choose(options[index])
+                current: options.indexOf(home.selected)
+                onChosen: index => service.choose(options[index])
             }
         }
         Field {
@@ -162,10 +174,12 @@ Item {
         Item { height: home.connected ? 10 : 21; width: 1 }
         Row {
             visible: !home.busy && !process.locked
+            enabled: !service.busy
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 10
             Action {
                 objectName: "browse"
+                visible: !service.installed
                 primary: !home.connected
                 text: Strings.choose
                 glyph: "folder"
@@ -173,30 +187,37 @@ Item {
             }
             Action {
                 objectName: "download"
+                visible: !service.installed
                 text: Strings.download
                 onClicked: connection.download()
             }
             Action {
+                objectName: "removeStopped"
+                visible: service.state === "stopped"
+                text: Strings.removeStopped
+                onClicked: service.remove()
+            }
+            Action {
                 objectName: "refresh"
-                visible: home.hasPath
+                visible: home.hasPath && (!service.running || !service.canRestart || service.message === "changed")
                 text: Strings.refresh
                 onClicked: {
                     connection.refresh()
                     process.checkStatus()
+                    service.refresh()
                 }
             }
-        }
-        Action {
-            objectName: "restart"
-            anchors.horizontalCenter: parent.horizontalCenter
-            visible: process.locked
-            enabled: process.running
-            text: Strings.restart
-            Timer { id: restartGuard; interval: Qt.styleHints.mouseDoubleClickInterval }
-            onClicked: {
-                if (restartGuard.running) return
-                restartGuard.start()
-                process.restart()
+            Action {
+                objectName: "restart"
+                visible: service.running && !home.busy
+                enabled: service.canRestart
+                text: Strings.restart
+                Timer { id: restartGuard; interval: Qt.styleHints.mouseDoubleClickInterval }
+                onClicked: {
+                    if (restartGuard.running) return
+                    restartGuard.start()
+                    service.restart()
+                }
             }
         }
         Action {
@@ -211,7 +232,7 @@ Item {
             id: releases
             objectName: "releases"
             anchors.horizontalCenter: parent.horizontalCenter
-            visible: !home.busy && !home.connected
+            visible: !home.busy && !home.showPower
             text: Strings.releases
             glyph: "arrow-right-up"
             onClicked: Qt.openUrlExternally("https://github.com/Flowseal/zapret-discord-youtube/releases/latest")
