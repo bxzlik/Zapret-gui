@@ -3,7 +3,11 @@
 #include "core/FlowsealController.h"
 #include "core/ListEditor.h"
 #include "platform/WindowsProcess.h"
+#include "platform/WindowsService.h"
+#include "platform/Instance.h"
+#include "platform/Startup.h"
 
+#include <QApplication>
 #include <QClipboard>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -34,7 +38,10 @@ public:
 
 int main(int argc, char *argv[])
 {
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
+    Instance instance(L"Local\\ZapretGUI.ShowWindow");
+    if (!instance.primary())
+        return instance.notified() ? 0 : 1;
     app.setOrganizationName("ZapretGUI");
     app.setApplicationName("Zapret GUI");
     app.setApplicationVersion(APP_VERSION);
@@ -59,9 +66,16 @@ int main(int argc, char *argv[])
     ListEditor lists;
     WindowsProcess backend;
     ProcessController process(connection, backend);
+    WindowsService services;
+    ServiceController service(connection, process, services);
+    QSettings run(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)", QSettings::NativeFormat);
+    Startup startup(run, app.applicationDirPath() + "/ZapretStartup.exe");
     WindowChrome chrome;
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"platform", QVariant::fromValue(&platform)},
+                                 {"service", QVariant::fromValue(&service)},
+                                 {"startup", QVariant::fromValue(&startup)},
+                                 {"nativeTray", true},
                                  {"lists", QVariant::fromValue(&lists)},
                                  {"controls", QVariant::fromValue(&controls)},
                                  {"connection", QVariant::fromValue(&connection)},
@@ -72,7 +86,11 @@ int main(int argc, char *argv[])
     if (!window)
         return 1;
     chrome.attach(window);
-    window->show();
+    QObject::connect(&instance, &Instance::requested, window, [window] {
+        QMetaObject::invokeMethod(window, "restoreWindow");
+    });
+    if (!window->property("startHidden").toBool())
+        window->show();
     return app.exec();
 }
 

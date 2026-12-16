@@ -1,4 +1,5 @@
 #include "ListEditor.h"
+#include "WatchPaths.h"
 
 #include <QDir>
 #include <QtConcurrentRun>
@@ -199,13 +200,7 @@ void ListEditor::finish()
 
 void ListEditor::watch()
 {
-    const auto old = m_files.files() + m_files.directories();
-    if (!old.isEmpty())
-        m_files.removePaths(old);
-    if (m_ready) {
-        m_files.addPath(QFileInfo(m_path).absolutePath());
-        m_files.addPath(m_path);
-    }
+    watchPaths(m_files, m_ready ? QStringList{QFileInfo(m_path).absolutePath(), m_path} : QStringList{});
 }
 
 void ListEditor::checkDisk()

@@ -123,16 +123,29 @@ struct Staged {
             && count == bytes.size() && FlushFileBuffers(file.value);
     }
 
-    bool commit(const QString &name, bool replace)
+    bool commit(const QString &name, const Snapshot &expected)
     {
         const DWORD length = DWORD(name.size() * sizeof(wchar_t));
         QByteArray storage(sizeof(FILE_RENAME_INFO) + length, '\0');
         auto *rename = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
-        rename->ReplaceIfExists = replace;
+        rename->ReplaceIfExists = expected.has_value();
         rename->FileNameLength = length;
         memcpy(rename->FileName, wide(name), length);
-        committed = SetFileInformationByHandle(file.value, FileRenameInfo, rename, DWORD(storage.size()));
-        return committed;
+        for (int attempt = 0; ; ++attempt) {
+            committed = SetFileInformationByHandle(file.value, FileRenameInfo, rename, DWORD(storage.size()));
+            if (committed)
+                return true;
+            const auto error = GetLastError();
+            if (!expected || attempt == 4 || (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED))
+                return false;
+            // A short-lived reader can race the final rename. Never retry
+            // over a file that has changed while we were waiting.
+            Sleep(20 << attempt);
+            Handle check;
+            Snapshot current;
+            if (!load(name, current, check, true).isEmpty() || current != expected)
+                return false;
+        }
     }
 };
 } // namespace
@@ -168,13 +181,13 @@ QString save(const QString &path, const Snapshot &expected, const QByteArray &by
         if (!load(backup, old, previous, true).isEmpty() || !copy.write(backup, *current))
             return "backup";
         previous.close();
-        if (!copy.commit(backup, old.has_value()))
+        if (!copy.commit(backup, old))
             return "backup";
     }
     // Keep writers and renames out until the backup is complete. Windows
     // requires the destination handle to be closed for FileRenameInfo.
     original.close();
-    if (!next.commit(target.name, current.has_value()))
+    if (!next.commit(target.name, current))
         return "write";
     return {};
 }
@@ -200,7 +213,7 @@ QString exportNew(const QString &path, const QByteArray &bytes)
     if (!path.endsWith(".txt", Qt::CaseInsensitive) || !target.open(path))
         return "unsafe";
     Staged copy;
-    if (!copy.write(target.name, bytes) || !copy.commit(target.name, false))
+    if (!copy.write(target.name, bytes) || !copy.commit(target.name, std::nullopt))
         return "exportFailed";
     return {};
 }

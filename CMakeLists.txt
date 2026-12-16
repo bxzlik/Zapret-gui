@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(ZapretGui VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg Network Concurrent)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg Network Concurrent Widgets)
 qt_standard_project_setup(REQUIRES 6.8)
 
 include(FetchContent)
@@ -20,6 +20,10 @@ target_compile_definitions(miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_ZLIB_COMPATIBLE_
 configure_file(${miniz_SOURCE_DIR}/LICENSE miniz-LICENSE.txt COPYONLY)
 
 add_library(distribution STATIC
+    src/core/ServiceController.cpp
+    src/zapret/ServiceCommand.cpp
+    src/platform/Startup.h
+    src/platform/Instance.h
     src/core/FlowsealController.cpp
     src/zapret/Flowseal.cpp
     src/zapret/Hosts.cpp
@@ -34,9 +38,13 @@ add_library(distribution STATIC
 target_include_directories(distribution PUBLIC src)
 target_link_libraries(distribution PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Concurrent miniz)
 
+add_executable(ZapretStartup WIN32 src/platform/StartupLauncher.cpp)
+target_link_libraries(ZapretStartup PRIVATE shell32)
 qt_add_executable(ZapretGUI WIN32 src/main.cpp src/WindowChrome.cpp src/WindowChrome.h
+    src/platform/WindowsService.cpp
     src/platform/WindowsProcess.cpp)
-target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32 advapi32)
+add_dependencies(ZapretGUI ZapretStartup)
+target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32 advapi32)
 target_compile_definitions(ZapretGUI PRIVATE APP_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_link_options(ZapretGUI PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
@@ -51,6 +59,7 @@ set(qml_files
     qml/kit/Glyph.qml
     qml/kit/Action.qml
     qml/kit/Segmented.qml
+    qml/kit/SettingsScroll.qml
     qml/kit/SettingsGroup.qml
     qml/kit/SettingRow.qml
     qml/kit/Field.qml
@@ -58,6 +67,8 @@ set(qml_files
     qml/kit/ChoiceMenu.qml
     qml/kit/SignalArt.qml
     qml/shell/TitleBar.qml
+    qml/shell/Tray.qml
+    qml/pages/ServicePage.qml
     qml/shell/Rail.qml
     qml/pages/Home.qml
     qml/pages/Lists.qml
@@ -73,7 +84,7 @@ foreach(file IN LISTS qml_files)
 endforeach()
 file(GLOB icons CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" assets/icons/*.svg)
 set(artwork
-    ${icons} assets/mark.svg
+    ${icons} assets/mark.svg assets/tray.svg
     assets/fonts/Inter-Regular.ttf
     assets/fonts/Inter-Medium.ttf
     assets/fonts/Inter-Bold.ttf
@@ -86,11 +97,11 @@ if(ZAPRET_TESTS)
     enable_testing()
     find_package(Qt6 REQUIRED COMPONENTS Test)
     qt_add_executable(ZapretTests tests/DistributionTest.cpp)
-    target_link_libraries(ZapretTests PRIVATE distribution miniz Qt6::Test Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
+    target_link_libraries(ZapretTests PRIVATE distribution miniz Qt6::Test Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
     if(MSVC)
         target_compile_options(ZapretTests PRIVATE /utf-8)
     endif()
-    qt_add_qml_module(ZapretTests URI ZapretGui OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/ZapretGui"
+    qt_add_qml_module(ZapretTests URI ZapretGui NO_CACHEGEN OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/ZapretGui"
         QML_FILES ${qml_files})
     qt_add_resources(ZapretTests artwork PREFIX "/" FILES ${artwork})
     add_test(NAME distribution COMMAND ZapretTests)

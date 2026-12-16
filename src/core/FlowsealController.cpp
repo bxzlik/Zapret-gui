@@ -1,4 +1,5 @@
 #include "FlowsealController.h"
+#include "WatchPaths.h"
 
 #include <QDir>
 #include <QNetworkReply>
@@ -53,11 +54,10 @@ void FlowsealController::close()
 
 void FlowsealController::watch()
 {
-    const auto paths = m_files.files() + m_files.directories();
-    if (!paths.isEmpty())
-        m_files.removePaths(paths);
-    if (m_folder.isEmpty())
+    if (m_folder.isEmpty()) {
+        watchPaths(m_files, {});
         return;
+    }
     QStringList names{m_folder, m_folder + "/utils", m_folder + "/lists", m_folder + "/bin"};
     for (auto it = m_settings.files.cbegin(); it != m_settings.files.cend(); ++it) {
         if (it.value())
@@ -65,7 +65,7 @@ void FlowsealController::watch()
     }
     for (const auto &name : m_settings.candidates.keys())
         names << m_settings.root + "bin/" + name;
-    m_files.addPaths(names);
+    watchPaths(m_files, names);
 }
 
 void FlowsealController::reload()

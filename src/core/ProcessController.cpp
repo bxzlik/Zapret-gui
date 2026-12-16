@@ -73,8 +73,14 @@ bool ProcessController::locked() const
 
 bool ProcessController::canToggle() const
 {
-    return running() || (!locked() && !blocked(m_state) && !m_connection.strategy().isEmpty()
+    return running() || (!m_serviceBusy && !locked() && !blocked(m_state) && !m_connection.strategy().isEmpty()
                          && m_connection.stage().isEmpty());
+}
+
+void ProcessController::setServiceBusy(bool busy)
+{
+    m_serviceBusy = busy;
+    emit changed();
 }
 
 void ProcessController::setState(State state)

@@ -32,6 +32,7 @@ public:
     QString detail() const { return m_detail; }
     int progress() const { return m_progress; }
     QString executable() const { return m_active.executable; }
+    QString fingerprint() const { return m_active.fingerprint; }
 
     void verifyForRun();
     void releaseRun() { m_locked = false; }

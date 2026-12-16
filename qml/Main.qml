@@ -10,6 +10,39 @@ Window {
     required property var process
     required property var lists
     required property var controls
+    required property var service
+    required property var startup
+    property bool nativeTray: false
+    property bool trayReady: nativeTray && tray.available
+    readonly property bool startHidden: trayReady && Ui.preferences.startInTray
+    readonly property bool changingSystem: service.busy || controls.stage === "save"
+    readonly property bool guarded: editing && content.item && content.item.needsGuard
+    readonly property bool trayCanChange: !changingSystem && !guarded && !controls.stage
+                                           && !controls.preview.kind && !connection.stage
+    function restoreWindow() {
+        if (visibility === Window.Minimized) showNormal()
+        else if (!visible) show()
+        if (nativeTray) raise()
+        requestActivate()
+        process.checkStatus()
+        service.refresh()
+    }
+    function exitGui() {
+        if (changingSystem || guarded) {
+            restoreWindow()
+            if (!changingSystem)
+                content.item.confirmLeave(() => Qt.callLater(window.exitGuiConfirmed))
+            return
+        }
+        exitGuiConfirmed()
+    }
+    function exitGuiConfirmed() {
+        if (changingSystem) return
+        allowClose = true
+        if (!visible) Qt.quit()
+        else close()
+    }
+    Tray { id: tray; host: window }
     readonly property bool managing: page === 2 && connected && connection.stage === ""
                                      && (!process.locked || process.running)
     property int controlTab: 0
@@ -19,23 +52,25 @@ Window {
     property bool allowClose: false
     property bool restartPending: false
     function navigate(index) {
-        if (index === page || controls.stage === "save") return
+        if (index === page || changingSystem) return
         if (editing && content.item)
             content.item.confirmLeave(() => window.page = index)
         else
             page = index
     }
     onClosing: event => {
-        if (controls.stage === "save") {
+        if (!allowClose && trayReady && Ui.preferences.closeToTray) {
+            event.accepted = false
+            hide()
+            return
+        }
+        if (changingSystem) {
             event.accepted = false
             return
         }
-        if (!allowClose && editing && content.item && content.item.needsGuard) {
+        if (!allowClose && guarded) {
             event.accepted = false
-            content.item.confirmLeave(() => {
-                window.allowClose = true
-                Qt.callLater(() => window.close())
-            })
+            exitGui()
         }
     }
     Connections {
@@ -111,7 +146,7 @@ Window {
                 objectName: "controlTab"
                 options: Strings.controlTabs
                 current: window.controlTab
-                enabled: !window.controls.stage && !window.controls.preview.kind
+                enabled: !window.service.busy && !window.controls.stage && !window.controls.preview.kind
                 onChosen: index => window.controlTab = index
             }
             Segmented {
@@ -127,7 +162,11 @@ Window {
         Loader {
             id: content
             anchors { top: heading.bottom; bottom: parent.bottom; left: heading.left; right: heading.right }
-            sourceComponent: [home, window.editing ? editor : empty, window.managing ? management : empty,
+            sourceComponent: [home, window.editing ? editor : empty,
+                              window.managing ? (window.controlTab === 2 ? serviceView : management)
+                              : !window.connected && !window.connection.stage
+                                && ["running", "stopped", "otherRunning", "otherStopped"].includes(window.service.state)
+                                ? serviceView : empty,
                               diagnostics, settings][window.page]
             onLoaded: enter.restart()
             NumberAnimation {
@@ -159,6 +198,10 @@ Window {
         }
     }
     Component {
+        id: serviceView
+        ServicePage { model: window.service; connection: window.connection; process: window.process }
+    }
+    Component {
         id: management
         Controls {
             model: window.controls
@@ -181,7 +224,7 @@ Window {
             release: window.connected ? window.connection.version || Strings.unknown : Strings.disconnected
         }
     }
-    Component { id: settings; SettingsPage {} }
+    Component { id: settings; SettingsPage { startup: window.startup } }
     FolderDialog {
         id: picker
         title: Strings.folder

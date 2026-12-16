@@ -63,29 +63,11 @@ Item {
     component CompactGroup: SettingsGroup { compact: true }
     component CompactRow: SettingRow { verticalPadding: 0 }
 
-    Flickable {
+    SettingsScroll {
         id: scroll
         anchors { top: parent.top; bottom: footer.top; left: parent.left; right: parent.right }
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        contentWidth: width
-        contentHeight: body.implicitHeight
+        section: body
         visible: root.ready
-        Basic.ScrollBar.vertical: Basic.ScrollBar { policy: Basic.ScrollBar.AsNeeded }
-        Connections {
-            target: root.Window.window
-            function onActiveFocusItemChanged() {
-                const item = root.Window.window.activeFocusItem
-                if (!item || !item.visualFocus) return
-                let p = item
-                while (p && p !== body) p = p.parent
-                if (!p) return
-                const y = item.mapToItem(body, 0, 0).y
-                if (y < scroll.contentY) scroll.contentY = Math.max(0, y - 10)
-                else if (y + item.height > scroll.contentY + scroll.height)
-                    scroll.contentY = y + item.height - scroll.height + 10
-            }
-        }
         Column {
             id: body
             width: scroll.width

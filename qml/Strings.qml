@@ -120,7 +120,65 @@ QtObject {
     })
     readonly property string listsHint: ru ? "Здесь появятся домены, IP-адреса и исключения из папки Zapret." : "Domains, IP addresses and exclusions from your Zapret folder will appear here."
     readonly property string controlsTitle: ru ? "Управление недоступно" : "Controls unavailable"
-    readonly property var controlTabs: ru ? ["Фильтры", "Обновления"] : ["Filters", "Updates"]
+    readonly property var controlTabs: ru ? ["Фильтры", "Обновления", "Служба"] : ["Filters", "Updates", "Service"]
+    readonly property string trayTitle: ru ? "Окно и трей" : "Window and tray"
+    readonly property string startup: ru ? "Запуск GUI при входе в Windows" : "Start GUI at Windows sign-in"
+    readonly property string startupError: ru ? "Проверьте ZapretStartup.exe и запись автозапуска ZapretGUI." : "Check ZapretStartup.exe and the ZapretGUI startup entry."
+    readonly property string startupHint: ru ? "При входе Windows может запросить права администратора." : "Windows may request administrator permission at sign-in."
+    readonly property string onOpen: ru ? "При запуске GUI" : "When starting GUI"
+    readonly property string onClose: ru ? "При закрытии окна" : "When closing the window"
+    readonly property string notifications: ru ? "Уведомления" : "Notifications"
+    readonly property var switches: ru ? ["Выкл.", "Вкл."] : ["Off", "On"]
+    readonly property var openOptions: ru ? ["Окно", "В трее"] : ["Window", "In tray"]
+    readonly property var closeOptions: ru ? ["Выйти", "В трей"] : ["Exit", "To tray"]
+    readonly property string showGui: ru ? "Открыть Zapret GUI" : "Show Zapret GUI"
+    readonly property string exitGui: ru ? "Выйти из Zapret GUI" : "Exit Zapret GUI"
+    readonly property string strategy: ru ? "Стратегия" : "Strategy"
+    readonly property string serviceTitle: ru ? "Служба Zapret" : "Zapret service"
+    readonly property string serviceMode: ru ? "Запуск службы" : "Service startup"
+    readonly property string selected: ru ? "Выбрано на главной" : "Selected on Home"
+    readonly property string installed: ru ? "В службе" : "Installed strategy"
+    readonly property var serviceActions: ({
+        install: ru ? "Установить" : "Install",
+        reinstall: ru ? "Переустановить" : "Reinstall",
+        remove: ru ? "Удалить" : "Remove",
+        start: ru ? "Запустить" : "Start",
+        stop: ru ? "Остановить" : "Stop",
+        auto: ru ? "Автоматически" : "Automatic",
+        manual: ru ? "Вручную" : "Manual"
+    })
+    readonly property var serviceConfirm: ({
+        install: ru ? "Служба будет запускаться от имени системы при загрузке Windows. Запустить её сейчас можно отдельно. Недостающие пользовательские списки будут созданы." : "The service will run as LocalSystem at boot. Start it separately to run now. Missing user lists will be created.",
+        reinstall: ru ? "Заменить стратегию и параметры службы? Режим запуска сохранится. Недостающие пользовательские списки будут созданы." : "Replace the service strategy and settings? Startup mode will be preserved. Missing user lists will be created.",
+        remove: ru ? "Удалить остановленную службу Zapret? Файлы сборки и WinDivert сохранятся." : "Remove the stopped Zapret service? Release files and WinDivert will be kept.",
+        start: ru ? "Запустить службу от имени системы? Она продолжит работу после выхода из GUI." : "Start the service as LocalSystem? It will keep running after you exit the GUI.",
+        stop: ru ? "Остановить службу для всех пользователей? Режим запуска сохранится." : "Stop the service for all users? Startup mode will be preserved.",
+        auto: ru ? "Запускать службу от имени системы при загрузке Windows?" : "Start the service as LocalSystem at Windows boot?",
+        manual: ru ? "Отключить запуск службы при загрузке Windows?" : "Disable service startup at Windows boot?"
+    })
+    readonly property var serviceText: ({
+        checking: states.Detecting,
+        missing: ru ? "Не установлена" : "Not installed",
+        stopped: ru ? "Остановлена" : "Stopped",
+        running: states.Running,
+        pending: ru ? "Переходное состояние" : "Changing state",
+        otherRunning: ru ? "Работает другая служба Zapret" : "Another Zapret service is running",
+        otherStopped: ru ? "Установлена другая служба Zapret" : "Another Zapret service is installed",
+        unsupported: ru ? "Для установки нужна сборка Flowseal 2.0.0." : "Installation requires Flowseal 2.0.0.",
+        busy: ru ? "Сначала остановите ручной экземпляр Zapret." : "Stop the manual Zapret instance first.",
+        choose: ru ? "Выберите стратегию на главной." : "Select a strategy on Home.",
+        outdated: ru ? "Параметры отличаются. Переустановите службу для выбранной стратегии." : "Settings differ. Reinstall the service to use the selected strategy.",
+        changed: ru ? "Сборка изменилась. Проверьте папку на главной." : "Release changed. Check the folder on Home.",
+        unsafe: ru ? "Нужна защищённая папка. Скопируйте доверенную сборку в Program Files с правами администратора и подключите её заново." : "A protected folder is required. Copy the trusted release to Program Files as administrator and reconnect it.",
+        format: ru ? "Не удалось прочитать параметры стратегии Flowseal 2.0.0." : "Could not read the Flowseal 2.0.0 strategy settings.",
+        denied: ru ? "Windows отказала в доступе к службе." : "Windows denied access to the service.",
+        failed: ru ? "Ошибка службы Windows. Проверьте журнал событий." : "Windows service error. Check Event Viewer.",
+        lists: ru ? "Не удалось подготовить пользовательские списки." : "Could not prepare user lists.",
+        conflict: ru ? "Состояние изменилось. Проверьте службу и процессы." : "State changed. Check the service and processes.",
+        deleting: ru ? "Windows завершает удаление службы." : "Windows is completing service removal.",
+        timeout: ru ? "Служба не ответила вовремя. Проверяем состояние." : "Service timed out. Checking status.",
+        done: ru ? "Готово" : "Done"
+    })
     readonly property var gameOptions: [ru ? "Выкл." : "Off", "TCP + UDP", "TCP", "UDP"]
     readonly property var wsOptions: [ru ? "Выкл." : "Off", "ws-fake", "ws-disorder", "ws-disorder2"]
     readonly property var ipOptions: ru ? ["По списку", "Нет", "Любой"] : ["List", "None", "Any"]

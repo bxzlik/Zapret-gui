@@ -53,6 +53,7 @@ public:
     bool running() const { return m_state == Run::State::Running; }
     bool locked() const;
     bool canToggle() const;
+    void setServiceBusy(bool busy);
     Q_INVOKABLE void toggle();
     Q_INVOKABLE void restart();
     Q_INVOKABLE void checkStatus();
@@ -72,4 +73,5 @@ private:
     QFutureWatcher<Run::State> m_probe;
     QFutureWatcher<Run::State> m_session;
     std::atomic_bool m_stop{false};
+    bool m_serviceBusy = false;
 };

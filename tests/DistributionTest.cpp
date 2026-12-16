@@ -2,6 +2,10 @@
 #include "core/FlowsealController.h"
 #include "core/ListEditor.h"
 #include "core/ProcessController.h"
+#include "core/ServiceController.h"
+#include "platform/Instance.h"
+#include "platform/Startup.h"
+#include "zapret/ServiceCommand.h"
 
 #include <QCryptographicHash>
 #include <QFontDatabase>
@@ -10,6 +14,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStyleHints>
+#include <QSignalSpy>
 #include <QTest>
 #include <QThread>
 #include <filesystem>
@@ -97,6 +102,33 @@ public:
         }
         ++stops;
         return stopResult;
+    }
+};
+
+class FakeService final : public Service::Backend
+{
+public:
+    Service::Snapshot snapshot{"missing"};
+    std::atomic_int calls{0};
+    QString error;
+    Service::Snapshot inspect() const override { return snapshot; }
+    QString apply(const Service::Request &request) override
+    {
+        ++calls;
+        if (!error.isEmpty())
+            return error;
+        if (request.expected != snapshot)
+            return "conflict";
+        const auto action = request.action;
+        if (action == "install" || action == "reinstall")
+            snapshot = {"stopped", request.command, request.target.strategy, action == "install" || snapshot.automatic};
+        else if (action == "remove")
+            snapshot = {"missing"};
+        else if (action == "start" || action == "stop")
+            snapshot.state = action == "start" ? "running" : "stopped";
+        else
+            snapshot.automatic = action == "auto";
+        return {};
     }
 };
 
@@ -565,6 +597,98 @@ private slots:
         QTRY_VERIFY(controller.canToggle());
     }
 
+    void serviceLifecycle()
+    {
+        const QByteArray strategy =
+            "start \"Test\" /min \"%BIN%winws2.exe\" --tcp=%GameFilterTCP% ^\r\n\r\n"
+            "--udp=%GameFilterUDP% --list=\"%LISTS%user.txt\" %YoutubeWSProfile%\r\n";
+        writeFile(folder + "/general.bat", strategy);
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+        writeFile(folder + "/utils/game_filter.enabled", "mode=tcp\ntcp=88\n");
+        Connection c;
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        prepare(c, process);
+        FakeService backend;
+        ServiceController service(c, process, backend);
+        QTRY_COMPARE(service.state(), "missing");
+        const auto revision = service.revision();
+        service.execute("install", revision);
+        service.execute("install", revision);
+        QVERIFY(!process.canToggle());
+        QTRY_COMPARE(service.state(), "stopped");
+        QCOMPARE(backend.calls.load(), 1);
+        QVERIFY(backend.snapshot.command.contains("--tcp=88 --udp=12 --list=\"..\\lists\\user.txt\""));
+        QVERIFY(service.automatic());
+        service.execute("manual", service.revision());
+        QTRY_VERIFY(!service.automatic());
+        service.execute("auto", service.revision());
+        QTRY_VERIFY(service.automatic());
+        writeFile(folder + "/utils/game_filter.enabled", "mode=udp\nudp=77\n");
+        service.execute("start", service.revision());
+        QTRY_COMPARE(service.message(), "outdated");
+        service.execute("reinstall", service.revision());
+        QTRY_COMPARE(service.message(), "done");
+        QVERIFY(backend.snapshot.command.contains("--tcp=12 --udp=77"));
+        backend.error = "denied";
+        service.execute("start", service.revision());
+        QTRY_COMPARE(service.message(), "denied");
+        backend.error.clear();
+        fake.external = Run::State::Service;
+        service.execute("start", service.revision());
+        QTRY_COMPARE(service.state(), "running");
+        QTRY_COMPARE(process.status(), "Service");
+        {
+            ServiceController reopened(c, process, backend);
+            QTRY_COMPARE(reopened.state(), "running");
+            QCOMPARE(reopened.actions(), QStringList{"stop"});
+        }
+        fake.external = Run::State::Off;
+        service.execute("stop", service.revision());
+        QTRY_COMPARE(service.state(), "stopped");
+        QTRY_COMPARE(process.status(), "Off");
+        writeFile(folder + "/general.bat", "changed");
+        service.execute("reinstall", service.revision());
+        QTRY_COMPARE(service.message(), "changed");
+        service.execute("remove", service.revision());
+        QTRY_COMPARE(service.state(), "missing");
+        backend.snapshot = {"running", "other.exe", "general.bat"};
+        service.refresh();
+        QTRY_COMPARE(service.state(), "otherRunning");
+        QVERIFY(service.actions().isEmpty());
+        QCOMPARE(fake.attempts.load(), 0);
+    }
+
+    void startupAndInstance()
+    {
+        const auto name = QString("Local\\ZapretGUI.Test.%1").arg(QCoreApplication::applicationPid()).toStdWString();
+        Instance first(name.c_str());
+        QVERIFY(first.primary());
+        QSignalSpy restored(&first, &Instance::requested);
+        Instance second(name.c_str());
+        QVERIFY(second.notified());
+        QTRY_COMPARE(restored.count(), 1);
+        QSettings run(folder + "/run.ini", QSettings::IniFormat);
+        Startup startup(run, folder + "/helper.bat");
+        QVERIFY(!startup.enabled());
+        startup.setEnabled(true);
+        QVERIFY(startup.enabled());
+        Startup reopened(run, folder + "/helper.bat");
+        QVERIFY(reopened.enabled());
+        reopened.setEnabled(false);
+        QVERIFY(!run.contains("ZapretGUI"));
+        run.setValue("ZapretGUI", "another entry");
+        startup.setEnabled(true);
+        QVERIFY(startup.failed());
+        QCOMPARE(run.value("ZapretGUI").toString(), "another entry");
+        writeFile(folder + "/lists/list-general-user.txt", "keep.test");
+        QCOMPARE(Flowseal::initializeLists(folder), "");
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(folder + "/lists/list-general-user.txt", data), "");
+        QCOMPARE(data.value(), "keep.test");
+        QVERIFY(QFileInfo::exists(folder + "/lists/ipset-exclude-user.txt"));
+    }
+
     void lifecycle()
     {
         Connection c;
@@ -704,10 +828,16 @@ private slots:
         Connection connection;
         FakeProcess fake;
         ProcessController process(connection, fake);
+        FakeService backend;
+        ServiceController service(connection, process, backend);
+        QSettings run(folder + "/run.ini", QSettings::IniFormat);
+        Startup startup(run, folder + "/helper.bat");
         ListEditor lists;
         FlowsealController controls(folder + "/system/hosts");
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"platform", QVariant::fromValue(this)}, {"chrome", QVariant::fromValue(this)},
+                                     {"startup", QVariant::fromValue(&startup)},
+                                     {"service", QVariant::fromValue(&service)},
                                      {"lists", QVariant::fromValue(&lists)},
                                      {"controls", QVariant::fromValue(&controls)},
                                      {"process", QVariant::fromValue(&process)},
@@ -761,9 +891,18 @@ private slots:
         QTRY_COMPARE(window->property("page").toInt(), 2);
         QTRY_VERIFY(!controls.values().isEmpty());
         capture("filters");
+        const auto findVisual = [](auto &find, QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (parent->objectName() == name)
+                return parent;
+            for (auto *child : parent->childItems()) {
+                if (auto *item = find(find, child, name))
+                    return item;
+            }
+            return nullptr;
+        };
         auto press = [&](const char *name) {
-            auto *item = window->findChild<QQuickItem *>(name);
-            QVERIFY(item && item->isVisible() && item->isEnabled());
+            auto *item = findVisual(findVisual, window->contentItem(), name);
+            QVERIFY2(item && item->isVisible() && item->isEnabled(), name);
             item->forceActiveFocus(Qt::TabFocusReason);
             QTest::keyClick(window, Qt::Key_Return);
         };
@@ -806,6 +945,36 @@ private slots:
         QCOMPARE(ListFiles::read(hosts, data), "");
         QCOMPARE(data.value(), original);
         QCOMPARE(fake.starts.load(), 0);
+        window->setProperty("controlTab", 2);
+        capture("service");
+        press("serviceInstall");
+        auto *confirmService = window->findChild<QObject *>("serviceReview");
+        QVERIFY(confirmService);
+        QTRY_VERIFY(confirmService->property("opened").toBool());
+        capture("install");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!confirmService->property("visible").toBool());
+        QCOMPARE(backend.calls.load(), 0);
+        backend.snapshot = {"stopped", Flowseal::servicePrefix(folder) + " --test", connection.strategy(), true};
+        service.refresh();
+        QTRY_COMPARE(service.state(), "stopped");
+        QVERIFY(window->findChild<QQuickItem *>("servicePower")->isEnabled());
+        QVERIFY(window->findChild<QQuickItem *>("serviceRemove")->isEnabled());
+        capture("installed");
+        backend.snapshot = {"missing"};
+        service.refresh();
+        QTRY_COMPARE(service.state(), "missing");
+        window->setProperty("page", 4);
+        capture("settingsTop");
+        press("autoGui1");
+        QVERIFY(startup.enabled());
+        press("startInTray1");
+        press("closeToTray1");
+        press("notifications0");
+        capture("settings");
+        QVERIFY(!window->property("startHidden").toBool());
+        window->setProperty("trayReady", true);
+        QVERIFY(window->property("startHidden").toBool());
         QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
         QTRY_VERIFY(window->findChild<QQuickItem *>("power"));
         button = window->findChild<QQuickItem *>("strategy");
@@ -856,9 +1025,22 @@ private slots:
         QTRY_COMPARE(lists.message(), "domain");
         capture("invalid");
         QVERIFY(!window->close());
+        QVERIFY(!window->isVisible());
+        auto *exit = window->findChild<QObject *>("trayExit");
+        auto *toggle = window->findChild<QObject *>("trayToggle");
+        QVERIFY(exit && toggle && !toggle->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(exit, "triggered"));
+        QTRY_VERIFY(window->isVisible());
+        QCOMPARE(input->property("text").toString(), "bad");
         QTRY_VERIFY(guard->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!guard->property("visible").toBool());
+        window->setProperty("trayReady", false);
+        QVERIFY(!window->close());
+        QTRY_VERIFY(guard->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!guard->property("visible").toBool());
+        window->setProperty("trayReady", true);
         input->setProperty("text", "");
         auto *selector = window->findChild<QQuickItem *>("listType");
         QVERIFY(selector);
@@ -944,7 +1126,19 @@ private slots:
         QTRY_COMPARE(themeMenu->property("current").toInt(), (theme + 1) % 3);
         window->setProperty("page", 3);
         QTRY_VERIFY(window->findChild<QQuickItem *>("copyDetails"));
+        auto *open = window->findChild<QObject *>("trayOpen");
+        QVERIFY(open);
         window->close();
+        QVERIFY(!window->isVisible());
+        QVERIFY(!window->property("allowClose").toBool());
+        QVERIFY(toggle->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "triggered"));
+        QTRY_VERIFY(process.running());
+        QCOMPARE(fake.starts.load(), 3);
+        QVERIFY(QMetaObject::invokeMethod(open, "triggered"));
+        QTRY_VERIFY(window->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(exit, "triggered"));
+        QTRY_VERIFY(!window->isVisible());
     }
 
     void githubSettings()
@@ -997,6 +1191,13 @@ private slots:
         if (c.version() == "2.0.0") {
             const auto actual = Flowseal::Settings::read(c.folder());
             QCOMPARE(actual.error, "");
+            for (const auto &name : c.strategies()) {
+                QString command;
+                const auto error = Flowseal::serviceCommand({c.folder(), name, c.executable()}, c.fingerprint(), command);
+                QVERIFY2(error.isEmpty(), qPrintable(name + " " + error));
+                QVERIFY(command.contains("--chdir "));
+                QVERIFY(!command.contains('%'));
+            }
             QVERIFY(!actual.candidates.isEmpty());
             qInfo() << "Available .bin files" << actual.candidates.size();
         }
