@@ -1,4 +1,5 @@
 #include "core/Connection.h"
+#include "core/FlowsealController.h"
 #include "core/ListEditor.h"
 #include "core/ProcessController.h"
 
@@ -395,6 +396,158 @@ private slots:
         QVERIFY(!editor.ready() && !editor.canSave());
     }
 
+    void flowsealModes()
+    {
+        using Flowseal::Settings;
+        auto settings = Settings::read(folder);
+        QCOMPARE(settings.error, "");
+        QCOMPARE(settings.values["game"].toInt(), 0);
+        QCOMPARE(settings.values["youtube"].toInt(), 2);
+        QVERIFY(!QFile::exists(folder + "/utils/youtube_ws.enabled"));
+        for (auto ports : {"0", "012", "65536", "1--2", "7-2", "12,", "1&2", "1\n2", "1%2"})
+            QCOMPARE(settings.change("game", 1, ports, "123"), "ports");
+        for (int i = 0; i < 4; ++i) {
+            QCOMPARE(settings.change("game", i, "1, 23-65535", "53"), "");
+            QCOMPARE(settings.change("youtube", i), "");
+            settings = Settings::read(folder);
+            QCOMPARE(settings.values["game"].toInt(), i);
+            QCOMPARE(settings.values["tcp"].toString(), "1,23-65535");
+            QCOMPARE(settings.values["udp"].toString(), "53");
+            QCOMPARE(settings.values["youtube"].toInt(), i);
+        }
+        QCOMPARE(settings.change("updates", 1), "");
+        settings = Settings::read(folder);
+        QCOMPARE(settings.values["updates"].toInt(), 1);
+        QCOMPARE(settings.change("updates", 0), "");
+        QCOMPARE(Settings::read(folder).values["updates"].toInt(), 0);
+        writeFile(folder + "/utils/game_filter.enabled", "tcp\r\n");
+        QCOMPARE(settings.change("game", 0), "conflict");
+        QCOMPARE(Settings::read(folder).values["game"].toInt(), 2);
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=unknown");
+        QCOMPARE(Settings::read(folder).error, "format");
+        writeFile(folder + "/service.bat", "rem custom");
+        QCOMPARE(settings.change("game", 3), "conflict");
+        QCOMPARE(Settings::read(folder).error, "unsupported");
+    }
+
+    void flowsealIPSet()
+    {
+        using Flowseal::Settings;
+        const auto path = folder + "/lists/ipset-all.txt";
+        const QByteArray original = "# local\n192.0.2.0/24\n";
+        writeFile(path, original);
+        auto settings = Settings::read(folder);
+        for (int mode : {1, 2, 0, 2, 1, 0}) {
+            QCOMPARE(settings.change("ipset", mode), "");
+            settings = Settings::read(folder);
+            QCOMPARE(settings.values["ipset"].toInt(), mode);
+            QCOMPARE(inspectFolder(folder, std::atomic_bool{false}).error, "");
+            if (mode == 0)
+                QCOMPARE(settings.files["lists/ipset-all.txt"].value(), original);
+        }
+        Flowseal::Preview update;
+        for (auto invalid : {"", "# empty", "<html>", "203.0.113.113/32", "1.1.1.1\nbad"})
+            QCOMPARE(update.prepareIPSet(settings, invalid), "invalidDownload");
+        QCOMPARE(update.prepareIPSet(settings, "198.51.100.1\n"), "");
+        QCOMPARE(update.count, 1);
+        QCOMPARE(update.apply(), "");
+        QCOMPARE(update.apply(), "conflict");
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(path + ".zapretgui.bak", data), "");
+        QCOMPARE(data.value(), original);
+        writeFile(path, "");
+        QVERIFY(QFile::remove(path + ".backup"));
+        QCOMPARE(Settings::read(folder).change("ipset", 0), "missingIPSet");
+        writeFile(path, "203.0.113.113/32\n192.0.2.1");
+        QCOMPARE(Settings::read(folder).change("ipset", 2), "mixed");
+    }
+
+    void flowsealFakes()
+    {
+        using Flowseal::Settings;
+        writeFile(folder + "/bin/ACTIVE_GAME_UDP.bin", "a");
+        writeFile(folder + "/bin/one.bin", "a");
+        writeFile(folder + "/bin/two.bin", "b");
+        auto settings = Settings::read(folder);
+        QCOMPARE(settings.candidates.size(), 2);
+        QCOMPARE(settings.values["games"].toInt(), 0);
+        QCOMPARE(settings.values["discord"].toInt(), -1);
+        QCOMPARE(settings.change("discord", 0), "");
+        QCOMPARE(settings.change("games", 1), "");
+        QCOMPARE(Settings::read(folder).values["games"].toInt(), 1);
+        QCOMPARE(Settings::read(folder).values["discord"].toInt(), 0);
+        writeFile(folder + "/bin/two.bin", "modified");
+        QCOMPARE(settings.change("discord", 1), "conflict");
+    }
+
+    void flowsealHosts()
+    {
+        const auto path = folder + "/system/hosts";
+        const QByteArray old = "# local\r\n127.0.0.1 localhost Existing.example. # comment";
+        const QByteArray remote = "192.0.2.1 existing.example\n192.0.2.1 new.example\n192.0.2.2 new.example\n";
+        writeFile(path, old);
+        Flowseal::Preview preview;
+        QCOMPARE(preview.prepareHosts(path, remote, false), "");
+        QCOMPARE(preview.skipped, 1);
+        QCOMPARE(preview.count, 2);
+        QCOMPARE(preview.lines.size(), 2);
+        QVERIFY(!QFile::exists(path + ".zapretgui.bak"));
+        writeFile(path, old + "!");
+        QCOMPARE(preview.apply(), "conflict");
+        writeFile(path, old);
+        QCOMPARE(preview.apply(), "");
+        Flowseal::Preview check;
+        QCOMPARE(check.prepareHosts(path, remote, false), "alreadySet");
+        Flowseal::Preview restore;
+        QCOMPARE(restore.prepareHosts(path, {}, true), "");
+        QCOMPARE(restore.replacement, old);
+        QCOMPARE(restore.apply(), "");
+        QCOMPARE(preview.apply(), "");
+        const QByteArray added = "127.0.0.1 other.example\n";
+        writeFile(path, preview.replacement + added);
+        Flowseal::Preview change;
+        QCOMPARE(change.prepareHosts(path, "192.0.2.3 host.example\n", false), "");
+        QCOMPARE(change.apply(), "");
+        Flowseal::Preview back;
+        QCOMPARE(back.prepareHosts(path, {}, true), "");
+        QCOMPARE(back.replacement, preview.replacement + added);
+        QCOMPARE(back.apply(), "");
+        Flowseal::Preview bad;
+        QCOMPARE(bad.prepareHosts(path, "127.0.0.1 not-valid\n", false), "invalidDownload");
+        writeFile(path, preview.replacement.replace("new.example", "other.example"));
+        QCOMPARE(bad.prepareHosts(path, {}, true), "hostsChanged");
+    }
+
+    void flowsealController()
+    {
+        QString version;
+        QCOMPARE(Flowseal::checkVersion("2.0.0\r\n", version), "current");
+        QCOMPARE(Flowseal::checkVersion("2.0.10", version), "newVersion");
+        QCOMPARE(Flowseal::checkVersion("2.0.0-beta", version), "invalidDownload");
+        FlowsealController model(folder + "/system/hosts");
+        model.open(folder, "unknown");
+        QCOMPARE(model.message(), "unsupported");
+        QVERIFY(model.values().isEmpty());
+        model.open(folder, "2.0.0");
+        QTRY_VERIFY(model.stage().isEmpty());
+        QCOMPARE(model.values()["game"].toInt(), 0);
+        writeFile(folder + "/utils/game_filter.enabled", "mode=udp\r\n");
+        QTRY_COMPARE(model.values()["game"].toInt(), 3);
+        QFile reader(folder + "/utils/game_filter.enabled");
+        QVERIFY(reader.open(QIODevice::ReadOnly));
+        model.change("game", 1);
+        QTimer::singleShot(45, &reader, &QFile::close);
+        QTRY_COMPARE(model.message(), "saved");
+        model.close();
+        model.open(folder, "2.0.0");
+        QTRY_VERIFY(model.stage().isEmpty());
+        QCOMPARE(model.values()["game"].toInt(), 1);
+        writeFile(folder + "/service.bat", "set LOCAL_VERSION=3.0.0");
+        QTRY_COMPARE(model.message(), "unsupported");
+        QVERIFY(model.values().isEmpty());
+    }
+
+
     void ui_data()
     {
         QTest::addColumn<int>("theme");
@@ -552,9 +705,11 @@ private slots:
         FakeProcess fake;
         ProcessController process(connection, fake);
         ListEditor lists;
+        FlowsealController controls(folder + "/system/hosts");
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"platform", QVariant::fromValue(this)}, {"chrome", QVariant::fromValue(this)},
                                      {"lists", QVariant::fromValue(&lists)},
+                                     {"controls", QVariant::fromValue(&controls)},
                                      {"process", QVariant::fromValue(&process)},
                                      {"connection", QVariant::fromValue(&connection)}});
         engine.loadFromModule("ZapretGui", "Main");
@@ -593,7 +748,68 @@ private slots:
         capture("menu");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(connection.strategy(), connection.strategies().at(15));
+        QTRY_VERIFY(!popup->property("visible").toBool());
         capture("ready");
+        const auto hosts = folder + "/system/hosts";
+        const QByteArray original = "127.0.0.1 localhost\n";
+        writeFile(hosts, original);
+        writeFile(folder + "/bin/fixture.bin", "fake");
+        Flowseal::Preview changes;
+        QCOMPARE(changes.prepareHosts(hosts, "192.0.2.1 new.example\n", false), "");
+        QCOMPARE(changes.apply(), "");
+        QTest::keyClick(window, Qt::Key_3, Qt::ControlModifier);
+        QTRY_COMPARE(window->property("page").toInt(), 2);
+        QTRY_VERIFY(!controls.values().isEmpty());
+        capture("filters");
+        auto press = [&](const char *name) {
+            auto *item = window->findChild<QQuickItem *>(name);
+            QVERIFY(item && item->isVisible() && item->isEnabled());
+            item->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(window, Qt::Key_Return);
+        };
+        press("editPorts");
+        auto *tcp = window->findChild<QQuickItem *>("tcp");
+        QVERIFY(tcp);
+        QTRY_VERIFY(tcp->hasActiveFocus());
+        tcp->setProperty("text", "0");
+        QVERIFY(!window->findChild<QQuickItem *>("savePorts")->isEnabled());
+        tcp->setProperty("text", "1,3-4");
+        capture("ports");
+        press("savePorts");
+        QTRY_COMPARE(controls.values()["tcp"].toString(), "1,3-4");
+        press("youtubePicker");
+        auto *wsMenu = window->findChild<QObject *>("youtubeMenu");
+        QVERIFY(wsMenu);
+        QTRY_VERIFY(wsMenu->property("opened").toBool());
+        capture("youtube");
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(controls.values()["youtube"].toInt(), 3);
+        QTRY_VERIFY(!wsMenu->property("visible").toBool());
+        window->setProperty("controlTab", 1);
+        capture("updates");
+        QTRY_VERIFY(controls.stage().isEmpty());
+        press("restoreHosts");
+        auto *review = window->findChild<QObject *>("reviewFiles");
+        QVERIFY(review);
+        QTRY_VERIFY(review->property("opened").toBool());
+        capture("review");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(controls.preview()["kind"].toString().isEmpty());
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(hosts, data), "");
+        QCOMPARE(data.value(), changes.replacement);
+        press("restoreHosts");
+        QTRY_VERIFY(review->property("opened").toBool());
+        press("applyFiles");
+        QTRY_COMPARE(controls.message(), "saved");
+        QCOMPARE(ListFiles::read(hosts, data), "");
+        QCOMPARE(data.value(), original);
+        QCOMPARE(fake.starts.load(), 0);
+        QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
+        QTRY_VERIFY(window->findChild<QQuickItem *>("power"));
+        button = window->findChild<QQuickItem *>("strategy");
+        QVERIFY(button);
         auto *power = window->findChild<QQuickItem *>("power");
         auto *restart = window->findChild<QQuickItem *>("restart");
         QVERIFY(power && restart);
@@ -731,6 +947,33 @@ private slots:
         window->close();
     }
 
+    void githubSettings()
+    {
+        if (!qEnvironmentVariableIsSet("ZAPRET_TEST_GITHUB"))
+            QSKIP("Opt in to the live settings check with ZAPRET_TEST_GITHUB");
+        const auto hosts = folder + "/system/hosts";
+        writeFile(hosts, "127.0.0.1 localhost\n");
+        FlowsealController model(hosts);
+        model.open(folder, "2.0.0");
+        QTRY_VERIFY(!model.values().isEmpty());
+        model.request("version");
+        model.cancel();
+        QTRY_COMPARE(model.message(), "cancelled");
+        model.request("version");
+        QTRY_VERIFY_WITH_TIMEOUT(model.stage().isEmpty(), 30000);
+        QVERIFY2(!model.latest().isEmpty(), qPrintable(model.message()));
+        for (auto kind : {"ipset", "hosts"}) {
+            model.request(kind);
+            QTRY_VERIFY_WITH_TIMEOUT(model.stage().isEmpty(), 30000);
+            QVERIFY2(model.preview()["kind"].toString() == kind, qPrintable(model.message()));
+            QVERIFY(model.preview()["count"].toInt() > 0);
+            qInfo() << kind << model.preview()["count"].toInt();
+            model.confirm();
+            QTRY_COMPARE(model.message(), "saved");
+        }
+    }
+
+
     void github()
     {
         if (!qEnvironmentVariableIsSet("ZAPRET_TEST_GITHUB"))
@@ -751,6 +994,12 @@ private slots:
         Connection reopened;
         QTRY_VERIFY(reopened.stage().isEmpty());
         QCOMPARE(reopened.strategy(), c.strategies().first());
+        if (c.version() == "2.0.0") {
+            const auto actual = Flowseal::Settings::read(c.folder());
+            QCOMPARE(actual.error, "");
+            QVERIFY(!actual.candidates.isEmpty());
+            qInfo() << "Available .bin files" << actual.candidates.size();
+        }
         qInfo() << "Verified release" << c.version() << c.strategies().size() << "strategies";
     }
 };

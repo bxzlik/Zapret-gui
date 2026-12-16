@@ -70,10 +70,18 @@ struct Path {
 QString load(const QString &name, Snapshot &result, Handle &file, bool replacing = false)
 {
     result.reset();
-    file.value = CreateFileW(wide(name), GENERIC_READ | (replacing ? DELETE : 0), FILE_SHARE_READ,
-                             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (file.value == INVALID_HANDLE_VALUE)
-        return GetLastError() == ERROR_FILE_NOT_FOUND ? "" : (replacing ? "write" : "read");
+    // A watcher or another reader may still hold the previous file briefly.
+    // Wait only on sharing violations, before reading and comparing the snapshot.
+    for (int attempt = 0; ; ++attempt) {
+        file.value = CreateFileW(wide(name), GENERIC_READ | (replacing ? DELETE : 0), FILE_SHARE_READ,
+                                 nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file.value != INVALID_HANDLE_VALUE)
+            break;
+        const auto error = GetLastError();
+        if (error != ERROR_SHARING_VIOLATION || attempt == 4)
+            return error == ERROR_FILE_NOT_FOUND ? "" : (replacing ? "write" : "read");
+        Sleep(20 << attempt);
+    }
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(file.value, &info) || info.nNumberOfLinks != 1
         || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
@@ -138,6 +146,8 @@ QString read(const QString &path, Snapshot &data)
 
 QString save(const QString &path, const Snapshot &expected, const QByteArray &bytes)
 {
+    if (bytes.size() > limit)
+        return "limit";
     Path target;
     if (!target.open(path))
         return "unsafe";
@@ -167,6 +177,21 @@ QString save(const QString &path, const Snapshot &expected, const QByteArray &by
     if (!next.commit(target.name, current.has_value()))
         return "write";
     return {};
+}
+
+QString removeFlag(const QString &path, const Snapshot &expected)
+{
+    Path target;
+    if (!expected || !path.endsWith("/utils/check_updates.enabled") || !target.open(path))
+        return "unsafe";
+    Handle flag;
+    Snapshot current;
+    if (auto error = load(target.name, current, flag, true); !error.isEmpty())
+        return error;
+    if (current != expected)
+        return "conflict";
+    FILE_DISPOSITION_INFO discard{TRUE};
+    return SetFileInformationByHandle(flag.value, FileDispositionInfo, &discard, sizeof(discard)) ? "" : "write";
 }
 
 QString exportNew(const QString &path, const QByteArray &bytes)

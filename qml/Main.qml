@@ -9,19 +9,27 @@ Window {
     required property var connection
     required property var process
     required property var lists
+    required property var controls
+    readonly property bool managing: page === 2 && connected && connection.stage === ""
+                                     && (!process.locked || process.running)
+    property int controlTab: 0
     readonly property bool connected: connection.strategies.length > 0
     readonly property bool editing: page === 1 && connected && connection.stage === ""
                                     && (!process.locked || process.running)
     property bool allowClose: false
     property bool restartPending: false
     function navigate(index) {
-        if (index === page) return
+        if (index === page || controls.stage === "save") return
         if (editing && content.item)
             content.item.confirmLeave(() => window.page = index)
         else
             page = index
     }
     onClosing: event => {
+        if (controls.stage === "save") {
+            event.accepted = false
+            return
+        }
         if (!allowClose && editing && content.item && content.item.needsGuard) {
             event.accepted = false
             content.item.confirmLeave(() => {
@@ -38,6 +46,10 @@ Window {
     }
     Connections {
         target: window.lists
+        function onSaved() { window.restartPending = window.process.running }
+    }
+    Connections {
+        target: window.controls
         function onSaved() { window.restartPending = window.process.running }
     }
     required property var chrome
@@ -95,6 +107,16 @@ Window {
             Segmented {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
+                visible: window.managing
+                objectName: "controlTab"
+                options: Strings.controlTabs
+                current: window.controlTab
+                enabled: !window.controls.stage && !window.controls.preview.kind
+                onChosen: index => window.controlTab = index
+            }
+            Segmented {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 visible: window.editing
                 options: Strings.listGroups
                 current: window.lists.indexOfFile < 3 ? 0 : 1
@@ -105,7 +127,8 @@ Window {
         Loader {
             id: content
             anchors { top: heading.bottom; bottom: parent.bottom; left: heading.left; right: heading.right }
-            sourceComponent: [home, window.editing ? editor : empty, empty, diagnostics, settings][window.page]
+            sourceComponent: [home, window.editing ? editor : empty, window.managing ? management : empty,
+                              diagnostics, settings][window.page]
             onLoaded: enter.restart()
             NumberAnimation {
                 id: enter
@@ -133,6 +156,18 @@ Window {
             folder: window.connection.folder
             process: window.process
             restartPending: window.restartPending
+        }
+    }
+    Component {
+        id: management
+        Controls {
+            model: window.controls
+            tab: window.controlTab
+            process: window.process
+            restartPending: window.restartPending
+            version: window.connection.version
+            Component.onCompleted: model.open(window.connection.folder, version)
+            Component.onDestruction: model.close()
         }
     }
     Component {

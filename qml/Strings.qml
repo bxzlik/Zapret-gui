@@ -120,6 +120,45 @@ QtObject {
     })
     readonly property string listsHint: ru ? "Здесь появятся домены, IP-адреса и исключения из папки Zapret." : "Domains, IP addresses and exclusions from your Zapret folder will appear here."
     readonly property string controlsTitle: ru ? "Управление недоступно" : "Controls unavailable"
+    readonly property var controlTabs: ru ? ["Фильтры", "Обновления"] : ["Filters", "Updates"]
+    readonly property var gameOptions: [ru ? "Выкл." : "Off", "TCP + UDP", "TCP", "UDP"]
+    readonly property var wsOptions: [ru ? "Выкл." : "Off", "ws-fake", "ws-disorder", "ws-disorder2"]
+    readonly property var ipOptions: ru ? ["По списку", "Нет", "Любой"] : ["List", "None", "Any"]
+    readonly property var checkOptions: ru ? ["Вручную", "При запуске"] : ["Manual", "On start"]
+    readonly property string portTitle: ru ? "Порты Game Filter" : "Game Filter ports"
+    readonly property string portHint: ru ? "Порты от 1 до 65535 и диапазоны через запятую, например 1024-1934,1936-65535."
+                                          : "Enter ports from 1 to 65535 and ranges separated by commas, e.g. 1024-1934,1936-65535."
+    readonly property string noMatch: ru ? "Выбрать файл" : "Choose file"
+    readonly property string noBins: ru ? "Нет файлов .bin" : "No .bin files"
+    readonly property string onStart: ru ? "Проверка обновлений" : "Check for updates"
+    readonly property string checkNow: ru ? "Проверить сейчас" : "Check now"
+    readonly property string updateIP: ru ? "Обновить IPSet" : "Update IPSet"
+    readonly property string ipPreview: ru ? "Адресов и подсетей — %1. Заменить ipset-all.txt и включить режим «По списку»? Предыдущий файл сохранится в .zapretgui.bak."
+                                          : "%1 addresses and networks. Replace ipset-all.txt and switch to List mode? The previous file will be saved as .zapretgui.bak."
+    readonly property string systemHosts: ru ? "Системный файл hosts" : "System hosts file"
+    readonly property string preview: ru ? "Предпросмотр" : "Preview"
+    readonly property string apply: ru ? "Применить" : "Apply"
+    readonly property string hostsHint: ru ? "Изменения затронут всю систему. Проверьте адреса перед сохранением. Строк с уже заданными доменами пропущено — %1."
+                                          : "These changes affect the entire system. Review the addresses before saving. Skipped entries for existing domains — %1."
+    readonly property string restoreHosts: ru ? "Восстановить блок hosts" : "Restore hosts block"
+    readonly property var controlMessages: ({
+        unsupported: ru ? "Настройки доступны только для Flowseal 2.0.0." : "Settings are available for Flowseal 2.0.0 only.",
+        format: ru ? "Неизвестный формат настроек Game Filter или YouTube WS." : "Unrecognized Game Filter or YouTube WS settings.",
+        ports: ru ? "Проверьте диапазоны портов." : "Check the port ranges.",
+        missingIPSet: ru ? "Нет сохранённого IPSet. Загрузите список в «Обновлениях»." : "No IPSet backup. Download the list in Updates.",
+        mixed: ru ? "В IPSet есть и маркер отключения, и другие строки. Проверьте список." : "IPSet has a disabled marker and other entries. Review the list.",
+        conflict: ru ? "Файл изменился. Перечитайте настройки и повторите действие." : "File changed on disk. Reload settings and try again.",
+        invalidDownload: ru ? "Данные не прошли проверку. Файлы не изменены." : "Invalid data. Files unchanged.",
+        unchanged: ru ? "Изменений нет." : "Already up to date.",
+        alreadySet: ru ? "Домены уже заданы в hosts. Изменений нет." : "Domains already in hosts. No changes.",
+        hostsChanged: ru ? "Проверьте кодировку hosts и целостность блока Zapret GUI." : "Check the hosts encoding and the Zapret GUI block.",
+        externalChange: ru ? "Настройки изменились извне и перечитаны." : "Settings changed on disk and were reloaded.",
+        network: ru ? "Не удалось получить данные с GitHub. Повторите попытку." : "Could not reach GitHub. Try again.",
+        current: ru ? "Установлена актуальная версия Flowseal." : "Flowseal is up to date.",
+        newVersion: ru ? "Доступен Flowseal %1." : "Flowseal %1 is available.",
+        backup: ru ? "Не удалось создать резервную копию." : "Could not create a backup.",
+        service: ru ? "Для применения может потребоваться переустановка службы." : "You may need to reinstall the service to apply changes."
+    })
     readonly property string controlsHint: ru ? "Настройки фильтров и службы зависят от версии подключённой сборки." : "Filter and service settings depend on the connected release."
     readonly property string environment: ru ? "Окружение" : "Environment"
     readonly property string system: ru ? "Система" : "System"

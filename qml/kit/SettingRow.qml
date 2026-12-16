@@ -4,10 +4,11 @@ import ZapretGui
 Item {
     id: row
     required property string title
+    property int verticalPadding: 7
     default property alias control: slot.data
 
     width: parent.width
-    implicitHeight: Math.max(label.implicitHeight, slot.height) + 14
+    implicitHeight: Math.max(label.implicitHeight, slot.height) + 2 * verticalPadding
     Text {
         id: label
         anchors {

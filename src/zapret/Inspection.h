@@ -19,4 +19,5 @@ struct Inspection
     static Inspection failure(const QString &code, const QString &detail = {});
 };
 
+QString flowsealVersion(const QByteArray &script);
 Inspection inspectFolder(const QString &path, const std::atomic_bool &cancelled);

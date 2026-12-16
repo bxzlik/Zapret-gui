@@ -9,5 +9,6 @@ using Snapshot = std::optional<QByteArray>; // missing and empty are distinct
 
 QString read(const QString &path, Snapshot &data);
 QString save(const QString &path, const Snapshot &expected, const QByteArray &bytes);
+QString removeFlag(const QString &path, const Snapshot &expected);
 QString exportNew(const QString &path, const QByteArray &bytes);
 } // namespace ListFiles

@@ -1,5 +1,6 @@
 #include "WindowChrome.h"
 #include "core/Connection.h"
+#include "core/FlowsealController.h"
 #include "core/ListEditor.h"
 #include "platform/WindowsProcess.h"
 
@@ -11,6 +12,7 @@
 #include <QQuickStyle>
 #include <QSysInfo>
 #include <QWindow>
+#include <qt_windows.h>
 
 class Platform final : public QObject
 {
@@ -50,6 +52,10 @@ int main(int argc, char *argv[])
 
     Platform platform;
     Connection connection;
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    FlowsealController controls(length && length < MAX_PATH
+        ? QString::fromWCharArray(system) + "/drivers/etc/hosts" : QString());
     ListEditor lists;
     WindowsProcess backend;
     ProcessController process(connection, backend);
@@ -57,6 +63,7 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"platform", QVariant::fromValue(&platform)},
                                  {"lists", QVariant::fromValue(&lists)},
+                                 {"controls", QVariant::fromValue(&controls)},
                                  {"connection", QVariant::fromValue(&connection)},
                                  {"process", QVariant::fromValue(&process)},
                                  {"chrome", QVariant::fromValue(&chrome)}});

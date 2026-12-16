@@ -14,7 +14,7 @@ Inspection Inspection::failure(const QString &code, const QString &detail)
     return result;
 }
 
-static QString readVersion(const QByteArray &script)
+QString flowsealVersion(const QByteArray &script)
 {
     static const QRegularExpression version(
         R"re(^[ \t]*@?set[ \t]+"?LOCAL_VERSION[ \t]*=[ \t]*"?([0-9][0-9a-z._+-]{0,30})"?[ \t]*\r?$)re",
@@ -22,9 +22,9 @@ static QString readVersion(const QByteArray &script)
     return version.match(QString::fromUtf8(script)).captured(1);
 }
 
-static bool regular(const QFileInfo &info)
+static bool regular(const QFileInfo &info, bool allowEmpty = false)
 {
-    return info.isFile() && !info.isSymLink() && info.isReadable() && info.size() > 0;
+    return info.isFile() && !info.isSymLink() && info.isReadable() && (allowEmpty || info.size() > 0);
 }
 
 Inspection inspectFolder(const QString &path, const std::atomic_bool &cancelled)
@@ -58,7 +58,8 @@ Inspection inspectFolder(const QString &path, const std::atomic_bool &cancelled)
         missing << "bin/winws2.exe / winws.exe";
     }
     for (const QString &file : required) {
-        if (!missing.contains(file.section('/', 0, 0)) && !regular(QFileInfo(root, file)))
+        // Flowseal represents IPSet "any" with a zero-byte file.
+        if (!missing.contains(file.section('/', 0, 0)) && !regular(QFileInfo(root, file), file == "lists/ipset-all.txt"))
             missing << file;
     }
 
@@ -107,7 +108,7 @@ Inspection inspectFolder(const QString &path, const std::atomic_bool &cancelled)
         if (data.size() != size || !input.atEnd())
             return Inspection::failure("read", file);
         if (file == "service.bat")
-            result.version = readVersion(data);
+            result.version = flowsealVersion(data);
         hash.addData(data);
     }
     result.fingerprint = QString::fromLatin1(hash.result().toHex());
