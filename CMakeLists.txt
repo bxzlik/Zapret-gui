@@ -1,15 +1,38 @@
 cmake_minimum_required(VERSION 3.21)
-project(ZapretGui VERSION 0.1.0 LANGUAGES CXX)
+project(ZapretGui VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg Network Concurrent)
 qt_standard_project_setup(REQUIRES 6.8)
 
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip
+    URL_HASH SHA256=f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a
+)
+FetchContent_MakeAvailable(miniz)
+add_library(miniz STATIC ${miniz_SOURCE_DIR}/miniz.c)
+target_include_directories(miniz PUBLIC ${miniz_SOURCE_DIR})
+target_compile_definitions(miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+configure_file(${miniz_SOURCE_DIR}/LICENSE miniz-LICENSE.txt COPYONLY)
+
+add_library(distribution STATIC
+    src/zapret/Inspection.cpp
+    src/updates/Release.cpp
+    src/core/Connection.cpp
+)
+target_include_directories(distribution PUBLIC src)
+target_link_libraries(distribution PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Concurrent miniz)
+
 qt_add_executable(ZapretGUI WIN32 src/main.cpp src/WindowChrome.cpp src/WindowChrome.h)
-target_link_libraries(ZapretGUI PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32)
+target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32)
 target_compile_definitions(ZapretGUI PRIVATE APP_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(ZapretGUI PRIVATE /utf-8 /W3)
+    target_compile_options(distribution PRIVATE /utf-8 /W3)
 endif()
 
 set(qml_files
@@ -37,11 +60,29 @@ foreach(file IN LISTS qml_files)
     get_filename_component(name "${file}" NAME)
     set_source_files_properties("${file}" PROPERTIES QT_RESOURCE_ALIAS "${name}")
 endforeach()
-qt_add_qml_module(ZapretGUI URI ZapretGui QML_FILES ${qml_files})
 file(GLOB icons CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" assets/icons/*.svg)
-qt_add_resources(ZapretGUI artwork PREFIX "/" FILES
+set(artwork
     ${icons} assets/mark.svg
     assets/fonts/Inter-Regular.ttf
     assets/fonts/Inter-Medium.ttf
     assets/fonts/Inter-Bold.ttf
 )
+qt_add_qml_module(ZapretGUI URI ZapretGui QML_FILES ${qml_files})
+qt_add_resources(ZapretGUI artwork PREFIX "/" FILES ${artwork})
+
+option(ZAPRET_TESTS "Build isolated distribution and UI tests" OFF)
+if(ZAPRET_TESTS)
+    enable_testing()
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(ZapretTests tests/DistributionTest.cpp)
+    target_link_libraries(ZapretTests PRIVATE distribution miniz Qt6::Test Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
+    if(MSVC)
+        target_compile_options(ZapretTests PRIVATE /utf-8)
+    endif()
+    qt_add_qml_module(ZapretTests URI ZapretGui OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/ZapretGui"
+        QML_FILES ${qml_files})
+    qt_add_resources(ZapretTests artwork PREFIX "/" FILES ${artwork})
+    add_test(NAME distribution COMMAND ZapretTests)
+    set_tests_properties(distribution PROPERTIES ENVIRONMENT
+        "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QPA_FONTDIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts")
+endif()

@@ -6,6 +6,7 @@ AbstractButton {
     id: self
     property string glyph
     property int glyphSize: 19
+    property int maxLabelWidth: 10000
     property bool primary: false
     property bool selected: false
     property color ink: primary ? Ui.accentText : selected ? Ui.accent
@@ -56,6 +57,9 @@ AbstractButton {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: text !== ""
+                textFormat: Text.PlainText
+                width: Math.min(implicitWidth, self.maxLabelWidth)
+                elide: Text.ElideMiddle
                 text: self.text
                 color: self.ink
                 font.pixelSize: self.font.pixelSize

@@ -1,14 +1,13 @@
 #include "WindowChrome.h"
+#include "core/Connection.h"
 
 #include <QClipboard>
-#include <QDir>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QSysInfo>
-#include <QUrl>
 #include <QWindow>
 
 class Platform final : public QObject
@@ -26,10 +25,6 @@ public:
     Q_INVOKABLE void copyText(const QString &text) const
     {
         QGuiApplication::clipboard()->setText(text);
-    }
-    Q_INVOKABLE QString localPath(const QUrl &url) const
-    {
-        return QDir::toNativeSeparators(url.toLocalFile());
     }
 };
 
@@ -52,9 +47,11 @@ int main(int argc, char *argv[])
     app.setFont(font);
 
     Platform platform;
+    Connection connection;
     WindowChrome chrome;
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"platform", QVariant::fromValue(&platform)},
+                                 {"connection", QVariant::fromValue(&connection)},
                                  {"chrome", QVariant::fromValue(&chrome)}});
     engine.loadFromModule("ZapretGui", "Main");
     auto *window = qobject_cast<QWindow *>(engine.rootObjects().value(0));

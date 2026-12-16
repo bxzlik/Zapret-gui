@@ -4,8 +4,9 @@ import ZapretGui
 Column {
     id: root
     required property var platform
+    required property string release
     readonly property var labels: [Strings.system, "Qt", "Zapret GUI", "Zapret"]
-    readonly property var values: [platform.systemName, platform.qtVersion, Qt.application.version, Strings.disconnected]
+    readonly property var values: [platform.systemName, platform.qtVersion, Qt.application.version, release]
     spacing: 16
     Text {
         topPadding: 8

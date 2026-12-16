@@ -7,7 +7,6 @@ QtObject {
         category: "Interface"
         property int appearance: 0
         property int language: Qt.locale().name.startsWith("ru") ? 0 : 1
-        property url folder
     }
     readonly property bool dark: preferences.appearance === 0
                                 ? Qt.styleHints.colorScheme === Qt.Dark

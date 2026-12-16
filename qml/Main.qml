@@ -6,6 +6,8 @@ import ZapretGui
 Window {
     id: window
     required property var platform
+    required property var connection
+    readonly property bool connected: connection.strategies.length > 0
     required property var chrome
     property int page: 0
     width: 900
@@ -48,8 +50,9 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 9
                 visible: window.page === 0
-                Rectangle { anchors.verticalCenter: parent.verticalCenter; color: Ui.subtle; width: 7; height: 7; radius: 4 }
-                Text { text: Strings.disconnected; color: Ui.muted; font.pixelSize: 14 }
+                Glyph { visible: window.connected; symbol: "check"; size: 17; color: Ui.text }
+                Rectangle { visible: !window.connected; anchors.verticalCenter: parent.verticalCenter; color: Ui.subtle; width: 7; height: 7; radius: 4 }
+                Text { text: window.connected ? Strings.connected : Strings.disconnected; color: Ui.muted; font.pixelSize: 14 }
             }
         }
         Loader {
@@ -71,7 +74,7 @@ Window {
     Component {
         id: home
         Home {
-            path: window.platform.localPath(Ui.preferences.folder)
+            connection: window.connection
             onBrowse: picker.open()
         }
     }
@@ -79,12 +82,18 @@ Window {
         id: empty
         Disconnected { page: window.page; onGoHome: window.page = 0 }
     }
-    Component { id: diagnostics; Diagnostics { platform: window.platform } }
+    Component {
+        id: diagnostics
+        Diagnostics {
+            platform: window.platform
+            release: window.connected ? window.connection.version || Strings.unknown : Strings.disconnected
+        }
+    }
     Component { id: settings; SettingsPage {} }
     FolderDialog {
         id: picker
         title: Strings.folder
-        onAccepted: Ui.preferences.folder = selectedFolder
+        onAccepted: window.connection.check(selectedFolder)
     }
     Instantiator {
         model: 5
