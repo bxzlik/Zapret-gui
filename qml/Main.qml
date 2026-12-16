@@ -11,13 +11,14 @@ Window {
     required property var lists
     required property var controls
     required property var service
+    required property var diagnosticsModel
     required property var startup
     property bool nativeTray: false
     property bool trayReady: nativeTray && tray.available
     readonly property bool startHidden: trayReady && Ui.preferences.startInTray
     readonly property bool changingSystem: service.busy || controls.stage === "save"
     readonly property bool guarded: editing && content.item && content.item.needsGuard
-    readonly property bool trayCanChange: !changingSystem && !guarded && !controls.stage
+    readonly property bool trayCanChange: !diagnosticsModel.stage && !changingSystem && !guarded && !controls.stage
                                            && !controls.preview.kind && !connection.stage
     function restoreWindow() {
         if (visibility === Window.Minimized) showNormal()
@@ -46,6 +47,7 @@ Window {
     readonly property bool managing: page === 2 && connected && connection.stage === ""
                                      && (!process.locked || process.running)
     property int controlTab: 0
+    property int diagnosticsTab: 0
     readonly property bool connected: connection.strategies.length > 0
     readonly property bool editing: page === 1 && connected && connection.stage === ""
                                     && (!process.locked || process.running)
@@ -53,6 +55,8 @@ Window {
     property bool restartPending: false
     function navigate(index) {
         if (index === page || changingSystem) return
+        if (page === 3 && ["preparing", "confirm"].includes(diagnosticsModel.stage))
+            diagnosticsModel.cancel()
         if (editing && content.item)
             content.item.confirmLeave(() => window.page = index)
         else
@@ -142,6 +146,15 @@ Window {
             Segmented {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
+                visible: window.page === 3
+                objectName: "diagnosticsTab"
+                options: Strings.diagnosticTabs
+                current: window.diagnosticsTab
+                onChosen: index => window.diagnosticsTab = index
+            }
+            Segmented {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 visible: window.managing
                 objectName: "controlTab"
                 options: Strings.controlTabs
@@ -221,7 +234,11 @@ Window {
         id: diagnostics
         Diagnostics {
             platform: window.platform
-            release: window.connected ? window.connection.version || Strings.unknown : Strings.disconnected
+            model: window.diagnosticsModel
+            connection: window.connection
+            service: window.service
+            process: window.process
+            tab: window.diagnosticsTab
         }
     }
     Component { id: settings; SettingsPage { startup: window.startup } }

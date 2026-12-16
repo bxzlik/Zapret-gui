@@ -1,4 +1,6 @@
 #include "core/Connection.h"
+#include "core/DiagnosticsController.h"
+#include <QJsonDocument>
 #include "core/FlowsealController.h"
 #include "core/ListEditor.h"
 #include "core/ProcessController.h"
@@ -79,6 +81,7 @@ public:
     std::atomic<State> stopResult{State::Off};
     std::atomic_bool exited{false};
     std::atomic_int attempts{0};
+    std::atomic_int tests{0};
     std::atomic_int starts{0};
     std::atomic_int stops{0};
 
@@ -87,6 +90,8 @@ public:
               const std::function<void()> &ready) override
     {
         ++attempts;
+        if (target.testing)
+            ++tests;
         if (external != State::Off)
             return external;
         if (target.executable != "bin/winws2.exe" || !target.valid())
@@ -129,6 +134,32 @@ public:
         else
             snapshot.automatic = action == "auto";
         return {};
+    }
+};
+
+class FakeTools final : public Diagnostics::Backend
+{
+public:
+    Diagnostics::System system{"running", "missing", "enabled", {"VPN", "SmartByte"}, true, true, true};
+    mutable std::atomic_int calls{0};
+    std::atomic_int failAt{-1}, holdAt{-1};
+    Diagnostics::System inspect() const override { return system; }
+    QByteArray suite(const std::atomic_bool &) const override { return R"([{"host":"example.org"}])"; }
+    Diagnostics::Outcome check(const Diagnostics::Check &check, const std::atomic_bool &cancel) const override
+    {
+        using namespace Diagnostics;
+        const int call = ++calls;
+        if (call == failAt)
+            return Outcome::ToolError;
+        while (!cancel && holdAt >= 0 && call >= holdAt)
+            QThread::msleep(5);
+        if (cancel)
+            return Outcome::Cancelled;
+        if (check.protocol == Protocol::Tls13)
+            return Outcome::Unsupported;
+        if (check.protocol == Protocol::Tls12)
+            return check.dpi ? Outcome::Blocked : Outcome::Timeout;
+        return Outcome::Ok;
     }
 };
 
@@ -597,6 +628,167 @@ private slots:
         QTRY_VERIFY(controller.canToggle());
     }
 
+    void diagnosticOverview()
+    {
+        Connection connection;
+        FakeProcess fake;
+        ProcessController process(connection, fake);
+        FakeService backend;
+        ServiceController service(connection, process, backend);
+        FakeTools tools;
+        DiagnosticsController model(connection, process, service, fake, tools);
+        model.refresh();
+        QTRY_VERIFY(!model.scanning());
+        QVERIFY(!model.system().contains("files"));
+        QCOMPARE(model.system()["conflicts"].toStringList().size(), 2);
+        model.prepare(true, false);
+        QVERIFY(model.stage().isEmpty());
+        prepare(connection, process);
+        model.refresh();
+        QTRY_VERIFY(!model.scanning());
+        QCOMPARE(model.system()["files"], "ok");
+        QVERIFY(QFile::remove(folder + "/bin/WinDivert64.sys"));
+        model.refresh();
+        QTRY_VERIFY(!model.scanning());
+        QCOMPARE(model.system()["missing"], "bin/WinDivert64.sys");
+        model.prepare(false, false);
+        QTRY_COMPARE(model.message(), "changed");
+        QCOMPARE(fake.attempts.load(), 0);
+        QCOMPARE(backend.calls.load(), 0);
+    }
+
+    void diagnosticTests()
+    {
+        Connection connection;
+        FakeProcess fake;
+        ProcessController process(connection, fake);
+        FakeService backend;
+        ServiceController service(connection, process, backend);
+        FakeTools tools;
+        DiagnosticsController model(connection, process, service, fake, tools);
+        prepare(connection, process);
+        QTRY_COMPARE(service.state(), "missing");
+        model.prepare(true, false);
+        QTRY_COMPARE(model.stage(), "confirm");
+        QCOMPARE(model.total(), 52);
+        QCOMPARE(model.hosts().size(), 16);
+        QCOMPARE(fake.attempts.load(), 0);
+        QCOMPARE(tools.calls.load(), 0);
+        model.confirm();
+        model.confirm();
+        process.toggle();
+        connection.choose("general (ALT2).bat");
+        QCOMPARE(process.status(), "Testing");
+        QVERIFY(service.actions().isEmpty());
+        QTRY_COMPARE(model.message(), "done");
+        QCOMPARE(fake.starts.load(), 3);
+        QCOMPARE(fake.stops.load(), 3);
+        QCOMPARE(model.scores().size(), 3);
+        QCOMPARE(fake.tests.load(), 3);
+        for (const auto &row : model.scores()) {
+            const auto score = row.toMap();
+            QCOMPARE(score["ok"], 12);
+            QCOMPARE(score["failed"], 12);
+            QCOMPARE(score["timeouts"], 12);
+            QCOMPARE(score["unsupported"], 12);
+            QCOMPARE(score["ping"], 16);
+            QCOMPARE(score["status"], "done");
+        }
+        QCOMPARE(connection.strategy(), "general.bat");
+        QTRY_VERIFY(process.canToggle());
+        model.prepare(false, true);
+        QTRY_COMPARE(model.message(), "needAny");
+        writeFile(folder + "/lists/ipset-all.txt", "");
+        model.prepare(false, true);
+        QTRY_COMPARE(model.stage(), "confirm");
+        QCOMPARE(model.total(), 3);
+        model.confirm();
+        QTRY_COMPARE(model.message(), "done");
+        QCOMPARE(model.scores().first().toMap()["blocked"], 1);
+        QCOMPARE(QFileInfo(folder + "/lists/ipset-all.txt").size(), 0);
+        const auto log = QJsonDocument::fromVariant(model.events()).toJson();
+        QVERIFY(log.contains("done"));
+        for (auto secret : {"general", ".bat", "example.org", "discord", "fixture", "diagnosticTests"})
+            QVERIFY(!log.contains(secret));
+        model.clearEvents();
+        QVERIFY(model.events().isEmpty());
+    }
+
+    void diagnosticErrors()
+    {
+        using namespace Diagnostics;
+        QCOMPARE(curlOutcome(0, "403 0 0", false), Outcome::Ok);
+        QCOMPARE(curlOutcome(0, "bad output", false), Outcome::ToolError);
+        QCOMPARE(curlOutcome(28, {}, false), Outcome::Timeout);
+        QCOMPARE(curlOutcome(28, "000 512 0", true), Outcome::Blocked);
+        QCOMPARE(curlOutcome(35, {}, true), Outcome::Unsupported);
+        QCOMPARE(curlOutcome(60, {}, true), Outcome::Failed);
+        for (auto host : {"127.0.0.1", "localhost", "-o.evil", "a.example/url", "name@example.org", "a.test:80",
+                          "host.local", "a.test&bad.org", "a.test b.org"})
+            QVERIFY(dpiHosts(QByteArray("[{\"host\":\"") + host + "\"}]").isEmpty());
+        Connection connection;
+        FakeProcess fake;
+        ProcessController process(connection, fake);
+        FakeService backend;
+        ServiceController service(connection, process, backend);
+        FakeTools tools;
+        DiagnosticsController model(connection, process, service, fake, tools);
+        prepare(connection, process);
+        QTRY_COMPARE(service.state(), "missing");
+        tools.system.curl = false;
+        model.prepare(true, false);
+        QTRY_COMPARE(model.message(), "tools");
+        tools.system.curl = true;
+        auto start = [&] {
+            QTRY_VERIFY(process.canToggle());
+            model.prepare(true, false);
+            QTRY_COMPARE(model.stage(), "confirm");
+            model.confirm();
+        };
+        fake.launchResult = Run::State::Timeout;
+        start();
+        QTRY_COMPARE(model.message(), "partial");
+        QCOMPARE(model.scores().size(), 3);
+        QCOMPARE(model.scores().last().toMap()["status"], "Timeout");
+        QCOMPARE(tools.calls.load(), 0);
+        fake.launchResult = Run::State::Running;
+        tools.holdAt = 60;
+        start();
+        QTRY_VERIFY(tools.calls >= 60);
+        model.cancel();
+        QTRY_COMPARE(model.message(), "cancelled");
+        QCOMPARE(model.scores().size(), 2);
+        QCOMPARE(model.scores().first().toMap()["completed"], 52);
+        QCOMPARE(model.scores().last().toMap()["completed"], 7);
+        QCOMPARE(fake.stops.load(), 2);
+        tools.holdAt = -1;
+        tools.failAt = tools.calls + 5;
+        start();
+        QTRY_COMPARE(model.message(), "tools");
+        QCOMPARE(model.scores().size(), 1);
+        QCOMPARE(fake.stops.load(), 3);
+        QTRY_VERIFY(process.canToggle());
+        model.prepare(false, false);
+        QTRY_COMPARE(model.stage(), "confirm");
+        model.cancel();
+        QCOMPARE(model.message(), "cancelled");
+        QCOMPARE(fake.attempts.load(), 6);
+        backend.snapshot.state = "stopped";
+        service.refresh();
+        QTRY_COMPARE(service.state(), "otherStopped");
+        model.prepare(true, false);
+        QVERIFY(model.stage().isEmpty());
+        backend.snapshot.state = "missing";
+        service.refresh();
+        QTRY_COMPARE(service.state(), "missing");
+        model.prepare(true, false);
+        QTRY_COMPARE(model.stage(), "confirm");
+        writeFile(folder + "/general.bat", "modified");
+        model.confirm();
+        QTRY_COMPARE(model.message(), "changed");
+        QCOMPARE(fake.starts.load(), 3);
+        QCOMPARE(backend.calls.load(), 0);
+    }
     void serviceLifecycle()
     {
         const QByteArray strategy =
@@ -830,12 +1022,15 @@ private slots:
         ProcessController process(connection, fake);
         FakeService backend;
         ServiceController service(connection, process, backend);
+        FakeTools tools;
+        DiagnosticsController diagnostics(connection, process, service, fake, tools);
         QSettings run(folder + "/run.ini", QSettings::IniFormat);
         Startup startup(run, folder + "/helper.bat");
         ListEditor lists;
         FlowsealController controls(folder + "/system/hosts");
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"platform", QVariant::fromValue(this)}, {"chrome", QVariant::fromValue(this)},
+                                     {"diagnosticsModel", QVariant::fromValue(&diagnostics)},
                                      {"startup", QVariant::fromValue(&startup)},
                                      {"service", QVariant::fromValue(&service)},
                                      {"lists", QVariant::fromValue(&lists)},
@@ -857,6 +1052,13 @@ private slots:
             }
         };
         capture("initial");
+        QTest::keyClick(window, Qt::Key_4, Qt::ControlModifier);
+        QTRY_COMPARE(window->property("page").toInt(), 3);
+        QTRY_VERIFY(!diagnostics.scanning());
+        QVERIFY(!diagnostics.system().contains("files"));
+        QVERIFY(!window->findChild<QQuickItem *>("prepareTest")->isEnabled());
+        capture("noRelease");
+        QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
         auto *title = window->findChild<QQuickItem *>("greeting");
         QVERIFY(title);
         QCOMPARE(title->property("text").toString(), language ? "Connect Zapret" : "Подключите Zapret");
@@ -1126,6 +1328,20 @@ private slots:
         QTRY_COMPARE(themeMenu->property("current").toInt(), (theme + 1) % 3);
         window->setProperty("page", 3);
         QTRY_VERIFY(window->findChild<QQuickItem *>("copyDetails"));
+        QTRY_VERIFY(!diagnostics.scanning());
+        capture("overview");
+        press("diagnosticsTab1");
+        capture("tests");
+        press("prepareTest");
+        QTRY_COMPARE(diagnostics.stage(), "confirm");
+        QVERIFY(!toggle->property("enabled").toBool());
+        capture("confirm");
+        press("confirmTest");
+        QTRY_COMPARE(diagnostics.message(), "done");
+        QTRY_VERIFY(process.canToggle());
+        capture("results");
+        press("diagnosticsTab2");
+        capture("events");
         auto *open = window->findChild<QObject *>("trayOpen");
         QVERIFY(open);
         window->close();
@@ -1134,7 +1350,7 @@ private slots:
         QVERIFY(toggle->property("enabled").toBool());
         QVERIFY(QMetaObject::invokeMethod(toggle, "triggered"));
         QTRY_VERIFY(process.running());
-        QCOMPARE(fake.starts.load(), 3);
+        QCOMPARE(fake.starts.load(), 4);
         QVERIFY(QMetaObject::invokeMethod(open, "triggered"));
         QTRY_VERIFY(window->isVisible());
         QVERIFY(QMetaObject::invokeMethod(exit, "triggered"));

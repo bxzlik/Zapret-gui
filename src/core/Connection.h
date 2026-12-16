@@ -35,6 +35,7 @@ public:
     QString fingerprint() const { return m_active.fingerprint; }
 
     void verifyForRun();
+    void lockForTests() { m_locked = true; }
     void releaseRun() { m_locked = false; }
 
     Q_INVOKABLE void check(const QUrl &url);

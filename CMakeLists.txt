@@ -20,6 +20,8 @@ target_compile_definitions(miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_ZLIB_COMPATIBLE_
 configure_file(${miniz_SOURCE_DIR}/LICENSE miniz-LICENSE.txt COPYONLY)
 
 add_library(distribution STATIC
+    src/core/DiagnosticsController.cpp
+    src/zapret/StrategyTests.cpp
     src/core/ServiceController.cpp
     src/zapret/ServiceCommand.cpp
     src/platform/Startup.h
@@ -41,6 +43,7 @@ target_link_libraries(distribution PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Co
 add_executable(ZapretStartup WIN32 src/platform/StartupLauncher.cpp)
 target_link_libraries(ZapretStartup PRIVATE shell32)
 qt_add_executable(ZapretGUI WIN32 src/main.cpp src/WindowChrome.cpp src/WindowChrome.h
+    src/platform/WindowsDiagnostics.cpp
     src/platform/WindowsService.cpp
     src/platform/WindowsProcess.cpp)
 add_dependencies(ZapretGUI ZapretStartup)

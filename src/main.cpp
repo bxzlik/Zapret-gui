@@ -1,5 +1,7 @@
 #include "WindowChrome.h"
 #include "core/Connection.h"
+#include "core/DiagnosticsController.h"
+#include "platform/WindowsDiagnostics.h"
 #include "core/FlowsealController.h"
 #include "core/ListEditor.h"
 #include "platform/WindowsProcess.h"
@@ -68,11 +70,14 @@ int main(int argc, char *argv[])
     ProcessController process(connection, backend);
     WindowsService services;
     ServiceController service(connection, process, services);
+    WindowsDiagnostics tools;
+    DiagnosticsController diagnostics(connection, process, service, backend, tools);
     QSettings run(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)", QSettings::NativeFormat);
     Startup startup(run, app.applicationDirPath() + "/ZapretStartup.exe");
     WindowChrome chrome;
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"platform", QVariant::fromValue(&platform)},
+                                 {"diagnosticsModel", QVariant::fromValue(&diagnostics)},
                                  {"service", QVariant::fromValue(&service)},
                                  {"startup", QVariant::fromValue(&startup)},
                                  {"nativeTray", true},

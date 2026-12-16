@@ -13,7 +13,7 @@ namespace {
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 using Service = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>, decltype(&CloseServiceHandle)>;
 
-State serviceState()
+State serviceState(bool testing = false)
 {
     Service manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT), CloseServiceHandle);
     if (!manager)
@@ -27,7 +27,7 @@ State serviceState()
     if (!QueryServiceStatusEx(service.get(), SC_STATUS_PROCESS_INFO,
                               reinterpret_cast<BYTE *>(&status), sizeof(status), &bytes))
         return State::Unavailable;
-    return status.dwCurrentState == SERVICE_STOPPED ? State::Off : State::Service;
+    return !testing && status.dwCurrentState == SERVICE_STOPPED ? State::Off : State::Service;
 }
 
 State createStrategy(HANDLE job, const Run::Target &target)
@@ -37,7 +37,10 @@ State createStrategy(HANDLE job, const Run::Target &target)
     if (!length || length >= MAX_PATH)
         return State::LaunchFailed;
     const auto cmd = std::wstring(system) + L"\\cmd.exe";
-    auto command = L"\"" + cmd + L"\" /d /v:off /s /c \"\".\\" + target.strategy.toStdWString() + L"\"\"";
+    auto command = L"\"" + cmd + L"\" /d /v:off /s /c \"";
+    if (target.testing)
+        command += L"set \"NO_UPDATE_CHECK=1\" && ";
+    command += L"\".\\" + target.strategy.toStdWString() + L"\"\"";
     const auto directory = target.folder.toStdWString();
 
     // Assign the interpreter to our private job atomically, before it can create any children.
@@ -165,6 +168,11 @@ State WindowsProcess::run(const Run::Target &target, const std::atomic_bool &sto
     const auto existing = probe();
     if (existing != State::Off || stop)
         return existing;
+    if (target.testing) {
+        const auto service = serviceState(true);
+        if (service != State::Off)
+            return service;
+    }
 
     Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};

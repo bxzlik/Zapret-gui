@@ -63,12 +63,32 @@ void ProcessController::checkStatus()
 
 QString ProcessController::status() const
 {
+    if (m_testing)
+        return "Testing";
     return QString::fromLatin1(QMetaEnum::fromType<State>().valueToKey(int(m_state)));
 }
 
 bool ProcessController::locked() const
 {
-    return running() || m_state == State::Starting || m_state == State::Stopping || m_state == State::Restarting;
+    return m_testing || running() || m_state == State::Starting || m_state == State::Stopping || m_state == State::Restarting;
+}
+
+bool ProcessController::beginTests()
+{
+    if (!canToggle() || running())
+        return false;
+    m_connection.lockForTests();
+    m_testing = true;
+    emit changed();
+    return true;
+}
+
+void ProcessController::endTests()
+{
+    m_connection.releaseRun();
+    m_testing = false;
+    setState(State::Detecting);
+    checkStatus();
 }
 
 bool ProcessController::canToggle() const

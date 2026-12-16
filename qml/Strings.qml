@@ -15,6 +15,7 @@ QtObject {
     readonly property string stop: ru ? "Остановить Zapret" : "Stop Zapret"
     readonly property string restart: ru ? "Перезапустить" : "Restart"
     readonly property var states: ({
+        Testing: ru ? "Идёт тестирование" : "Testing strategies",
         Detecting: ru ? "Проверяем состояние…" : "Checking status…",
         Off: ru ? "Выключен" : "Off",
         Starting: ru ? "Запускаем…" : "Starting…",
@@ -218,6 +219,70 @@ QtObject {
         service: ru ? "Для применения может потребоваться переустановка службы." : "You may need to reinstall the service to apply changes."
     })
     readonly property string controlsHint: ru ? "Настройки фильтров и службы зависят от версии подключённой сборки." : "Filter and service settings depend on the connected release."
+    readonly property var diagnosticTabs: ru ? ["Обзор", "Тесты", "Журнал"] : ["Overview", "Tests", "Log"]
+    readonly property var modes: ru ? ["Стандартный", "DPI"] : ["Standard", "DPI"]
+    readonly property var scopes: ru ? ["Выбранная", "Все"] : ["Selected", "All"]
+    readonly property var diagnostics: ({
+        system: ru ? "Компоненты" : "Components",
+        process: ru ? "Процесс Zapret" : "Zapret process",
+        files: ru ? "Файлы сборки" : "Release files",
+        path: ru ? "Путь к сборке" : "Release path",
+        proxy: ru ? "Системный прокси" : "System proxy",
+        conflicts: ru ? "Возможные конфликты" : "Potential conflicts",
+        none: ru ? "Не обнаружены" : "None detected",
+        unknown: ru ? "Не удалось проверить" : "Could not check",
+        enabled: ru ? "Включён" : "Enabled",
+        disabled: ru ? "Выключен" : "Disabled",
+        ok: ru ? "В порядке" : "OK",
+        found: ru ? "Доступен" : "Available",
+        missingFile: ru ? "Не найден" : "Missing",
+        badFiles: ru ? "Проверьте папку на главной" : "Recheck the folder on Home",
+        cloud: ru ? "Папка в OneDrive" : "Folder in OneDrive",
+        pathHint: ru ? "Есть спецсимволы или кириллица" : "Special or non-ASCII characters",
+        scanned: ru ? "Проверка компонентов завершена" : "Component check finished",
+        standardTest: ru ? "Стандартный тест" : "Standard test",
+        dpiTest: ru ? "Тест DPI" : "DPI test",
+        type: ru ? "Режим" : "Mode",
+        standardHint: ru ? "Проверим HTTP, TLS 1.2, TLS 1.3 и ping по 16 адресам Flowseal 2.0.0."
+                         : "Check HTTP, TLS 1.2, TLS 1.3 and ping for 16 Flowseal 2.0.0 targets.",
+        dpiHint: ru ? "Сначала загрузим адреса с hyperion-cs.github.io. Для теста нужен IPSet «Любой»."
+                    : "First fetch targets from hyperion-cs.github.io. DPI requires IPSet set to Any.",
+        unsupported: ru ? "Для тестов подключите Flowseal 2.0.0 и выберите стратегию на главной."
+                        : "Connect Flowseal 2.0.0 and select a strategy on Home to run tests.",
+        installed: ru ? "Тесты доступны только при отсутствии службы Zapret." : "Tests require that the Zapret service is not installed.",
+        idle: ru ? "Для теста нужен остановленный Zapret. Проверьте состояние в обзоре."
+                 : "Zapret must be off. Check its status in Overview.",
+        prepare: ru ? "Подготовить тест" : "Prepare test",
+        preparing: ru ? "Готовим тест…" : "Preparing test…",
+        confirm: ru ? "Запустить тест" : "Run test",
+        warning: ru ? "GUI запустит указанные BAT с правами администратора по очереди. Они могут менять TCP и файлы сборки. Отмена остановит запущенную тестом стратегию, но не отменит эти изменения."
+                    : "The GUI will run the listed BAT files one at a time as administrator. They may change TCP settings and release files. Cancelling stops the test process but cannot undo those changes.",
+        dpiWarning: ru ? "Каждая проверка отправит 64 КБ случайных данных по HTTPS без прокси."
+                       : "Each check sends 64 KB of random data over HTTPS without a proxy.",
+        standardWarning: ru ? "HTTPS-запросы пойдут напрямую, без прокси." : "HTTPS requests will bypass the proxy.",
+        targets: ru ? "Адреса" : "Targets",
+        running: ru ? "Идёт тестирование" : "Testing",
+        stopping: ru ? "Останавливаем тест…" : "Stopping test…",
+        measuring: ru ? "Проверяем доступность" : "Checking connectivity",
+        cancelled: ru ? "Тест отменён" : "Test cancelled",
+        partial: ru ? "Завершено с неполными результатами" : "Finished with partial results",
+        done: ru ? "Готово" : "Complete",
+        tools: ru ? "Проверьте доступность системных curl.exe и ping.exe." : "Check the system curl.exe and ping.exe tools.",
+        suiteError: ru ? "Не удалось загрузить или проверить список адресов DPI." : "Could not load or validate the DPI target list.",
+        noBfe: ru ? "Служба BFE не работает." : "BFE is not running.",
+        needAny: ru ? "Для DPI выберите IPSet «Любой» в разделе «Управление»." : "Select IPSet Any in Controls for DPI tests.",
+        results: ru ? "Результаты" : "Results",
+        best: ru ? "Лучший результат" : "Best result",
+        again: ru ? "Новый тест" : "New test",
+        errors: ru ? "Ошибки" : "Errors",
+        timeouts: ru ? "Тайм-ауты" : "Timeouts",
+        skipped: ru ? "Нет поддержки" : "Unsupported",
+        blocked: ru ? "Возможная блокировка" : "Possibly blocked",
+        privacy: ru ? "В журнале только события текущего сеанса и номера стратегий. Пути, адреса и содержимое списков не записываются."
+                    : "Only session events and strategy numbers are logged. Paths, addresses and list contents are excluded.",
+        clear: ru ? "Очистить" : "Clear",
+        empty: ru ? "Событий пока нет" : "No events yet"
+    })
     readonly property string environment: ru ? "Окружение" : "Environment"
     readonly property string system: ru ? "Система" : "System"
     readonly property string copy: ru ? "Скопировать сведения" : "Copy details"

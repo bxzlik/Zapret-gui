@@ -22,6 +22,7 @@ struct Target
     QString folder;
     QString strategy;
     QString executable;
+    bool testing = false;
 
     bool valid() const;
 };
@@ -53,6 +54,8 @@ public:
     bool running() const { return m_state == Run::State::Running; }
     bool locked() const;
     bool canToggle() const;
+    bool beginTests();
+    void endTests();
     void setServiceBusy(bool busy);
     Q_INVOKABLE void toggle();
     Q_INVOKABLE void restart();
@@ -74,4 +77,5 @@ private:
     QFutureWatcher<Run::State> m_session;
     std::atomic_bool m_stop{false};
     bool m_serviceBusy = false;
+    bool m_testing = false;
 };
