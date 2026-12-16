@@ -16,6 +16,7 @@ QtObject {
     readonly property string restart: ru ? "Перезапустить" : "Restart"
     readonly property var states: ({
         Testing: ru ? "Идёт тестирование" : "Testing strategies",
+        Confirming: ru ? "Ожидаем подтверждения" : "Waiting for confirmation",
         Detecting: ru ? "Проверяем состояние…" : "Checking status…",
         Off: ru ? "Выключен" : "Off",
         stopped: ru ? "Служба остановлена" : "Service stopped",
@@ -38,8 +39,8 @@ QtObject {
     })
     readonly property var runHints: ({
         External: ru ? "Остановите другой экземпляр, чтобы запустить выбранную стратегию." : "Stop the other instance to start this strategy.",
-        otherRunning: ru ? "GUI управляет только своей службой из подключённой папки." : "Only a service installed by this GUI from the connected folder can be managed.",
-        otherStopped: ru ? "Подключите папку службы GUI или удалите стороннюю службу через её менеджер." : "Connect the GUI service folder or remove the other service using its manager.",
+        otherRunning: ru ? "Не удалось связать службу с подключённой сборкой. Доступен только просмотр." : "The service could not be matched to the connected release. View only.",
+        otherStopped: ru ? "Проверьте папку установленной службы и выбранную стратегию." : "Check the installed service folder and strategy.",
         Unavailable: ru ? "Не удалось проверить службу или процессы. Проверка повторится автоматически." : "Could not check the service or processes. Retrying automatically.",
         InvalidPath: ru ? "Выберите локальную папку и BAT без спецсимволов." : "Choose a local folder and a BAT name without special characters.",
         EarlyExit: ru ? "Проверьте сборку или выберите другую стратегию." : "Check the release or try a different strategy.",
@@ -57,6 +58,7 @@ QtObject {
     readonly property string selectBat: ru ? "Выберите стратегию" : "Choose a strategy"
     readonly property string pathHint: ru ? "Кириллица и спецсимволы в пути могут мешать запуску BAT." : "Non-ASCII and special characters in the path can prevent BAT files from running."
     readonly property var messages: ({
+        unrecognizedService: ru ? "Проверьте папку службы, версию Flowseal 2.0.0 и наличие выбранного BAT." : "Check the service folder, Flowseal 2.0.0 version and selected BAT file.",
         checking: ru ? "Проверяем папку…" : "Checking folder…",
         query: ru ? "Ищем релиз Flowseal…" : "Looking up the Flowseal release…",
         download: ru ? "Скачиваем Zapret" : "Downloading Zapret",
@@ -139,6 +141,7 @@ QtObject {
     readonly property string showGui: ru ? "Открыть Zapret GUI" : "Show Zapret GUI"
     readonly property string exitGui: ru ? "Выйти из Zapret GUI" : "Exit Zapret GUI"
     readonly property string strategy: ru ? "Стратегия" : "Strategy"
+    readonly property string batchService: ru ? "Служба из service.bat" : "Service from service.bat"
     readonly property string serviceTitle: ru ? "Служба Zapret" : "Zapret service"
     readonly property string serviceMode: ru ? "Запуск Zapret при загрузке Windows" : "Start Zapret at Windows boot"
     readonly property string nextInstall: ru ? "Настройка применится при следующем включении Zapret." : "Applies the next time you turn on Zapret."
@@ -147,6 +150,19 @@ QtObject {
     readonly property string installAuto: ru ? "При включении установится служба с автозапуском." : "Turning on installs a service that starts with Windows."
     readonly property string installManual: ru ? "При включении установится служба без автозапуска." : "Turning on installs a service without autostart."
     readonly property string removeStopped: ru ? "Удалить службу" : "Remove service"
+    readonly property string folderWarning: ru ? "Папка Zapret не защищена" : "Zapret folder is not protected"
+    readonly property string folderRisk: ru
+        ? "Файлы в этой папке могут изменить программы без прав администратора. Если их подменят, служба может запустить чужой код с системными правами. Безопаснее хранить сборку в Program Files."
+        : "Apps without administrator rights may change these files. If replaced, the service could run untrusted code with system privileges. Storing Zapret in Program Files is safer."
+    readonly property string bootRisk: ru
+        ? "Служба будет запускаться при загрузке Windows без повторного запроса."
+        : "The service will start at Windows boot without asking again."
+    readonly property var serviceProceed: ({
+        enable: ru ? "Включить Zapret" : "Turn on Zapret",
+        restart: restart,
+        change: ru ? "Сменить стратегию" : "Switch strategy",
+        auto: ru ? "Включить автозапуск" : "Enable autostart"
+    })
     readonly property var serviceText: ({
         checking: states.Detecting,
         missing: ru ? "Не установлена" : "Not installed",
@@ -159,7 +175,7 @@ QtObject {
         driverKept: ru ? "Служба Zapret удалена. WinDivert занят или его безопасное отключение не подтверждено." : "Zapret service removed. WinDivert is in use or its safe removal could not be verified.",
         cleanup: ru ? "Запуск не удался. Проверьте состояние службы и удалите её вручную." : "Startup failed. Check the service status and remove it manually.",
         changed: ru ? "Сборка изменилась. Проверьте папку на главной." : "Release changed. Check the folder on Home.",
-        unsafe: ru ? "Нужна защищённая папка. Скопируйте доверенную сборку в Program Files с правами администратора и подключите её заново." : "A protected folder is required. Copy the trusted release to Program Files as administrator and reconnect it.",
+        unsafe: ru ? "Не удалось проверить папку. Выберите доступную локальную папку без ссылок и перенаправлений." : "Folder verification failed. Choose an accessible local folder without links or redirects.",
         format: ru ? "Не удалось прочитать параметры стратегии Flowseal 2.0.0." : "Could not read the Flowseal 2.0.0 strategy settings.",
         denied: ru ? "Windows отказала в доступе к службе." : "Windows denied access to the service.",
         failed: ru ? "Ошибка службы Windows. Проверьте журнал событий." : "Windows service error. Check Event Viewer.",

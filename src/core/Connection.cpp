@@ -1,4 +1,5 @@
 #include "Connection.h"
+#include "platform/ListFiles.h"
 
 #include <QNetworkReply>
 #include <QtConcurrentRun>
@@ -33,8 +34,10 @@ void Connection::begin(const QString &stage)
 
 void Connection::check(const QUrl &url)
 {
-    if (!m_locked && m_stage.isEmpty())
+    if (!m_locked && m_stage.isEmpty()) {
+        m_userSelected = true;
         scan(url.toLocalFile());
+    }
 }
 
 void Connection::refresh()
@@ -45,8 +48,25 @@ void Connection::refresh()
 
 void Connection::choose(const QString &name)
 {
-    if (!m_locked && m_stage.isEmpty() && m_active.strategies.contains(name))
+    if (!m_locked && m_stage.isEmpty() && m_active.strategies.contains(name)) {
+        m_userSelected = true;
         scan(m_folder, name);
+    }
+}
+
+void Connection::connectService(const QString &folder, const QString &strategy)
+{
+    if (m_locked || m_userSelected || !m_stage.isEmpty())
+        return;
+    if (QDir::cleanPath(folder).compare(m_folder, Qt::CaseInsensitive) == 0
+        && m_active.version == "2.0.0" && m_active.executable == "bin/winws2.exe"
+        && m_active.strategies.contains(strategy)) {
+        if (m_message != "changed" && m_strategy != strategy)
+            rememberStrategy(strategy);
+        return;
+    }
+    m_discovering = true;
+    scan(folder, strategy);
 }
 
 void Connection::rememberStrategy(const QString &name)
@@ -66,8 +86,19 @@ void Connection::scan(const QString &path, const QString &choice)
     m_rechecking = QDir::cleanPath(path).compare(m_folder, Qt::CaseInsensitive) == 0;
     m_choice = choice;
     begin("checking");
-    m_worker.setFuture(QtConcurrent::run([path, stop = m_cancelled] {
-        return inspectFolder(path, *stop);
+    m_worker.setFuture(QtConcurrent::run([path, choice, discovery = m_discovering, stop = m_cancelled] {
+        if (discovery) {
+            // Validate local ancestors before scanning a path obtained from SCM.
+            ListFiles::Snapshot manager;
+            if (!ListFiles::read(path + "/service.bat", manager).isEmpty() || !manager
+                || flowsealVersion(*manager) != "2.0.0")
+                return Inspection::failure("unrecognizedService");
+        }
+        auto result = inspectFolder(path, *stop);
+        if (discovery && (result.version != "2.0.0" || result.executable != "bin/winws2.exe"
+                          || !result.strategies.contains(choice)))
+            return Inspection::failure("unrecognizedService");
+        return result;
     }));
 }
 
@@ -81,13 +112,13 @@ void Connection::finish(Inspection result)
     } else if (!result.error.isEmpty()) {
         m_message = result.error;
         m_detail = result.detail;
-        if (m_rechecking) {
+        if (m_rechecking && !m_discovering) {
             m_active = {};
             m_strategy.clear();
         }
     } else {
         const auto expected = m_settings.value("fingerprint").toString();
-        const bool same = m_rechecking && result.fingerprint == expected;
+        const bool same = m_discovering || (m_rechecking && result.fingerprint == expected);
         const auto candidate = m_choice.isEmpty() ? m_settings.value("strategy").toString() : m_choice;
         m_strategy = same && result.strategies.contains(candidate) ? candidate : QString();
         if (m_rechecking && !candidate.isEmpty() && m_strategy.isEmpty())
@@ -106,6 +137,7 @@ void Connection::finish(Inspection result)
             m_message = "settings";
     }
     m_rechecking = false;
+    m_discovering = false;
     m_choice.clear();
     emit changed();
 }
@@ -123,6 +155,7 @@ void Connection::download()
 {
     if (m_locked || !m_stage.isEmpty())
         return;
+    m_userSelected = true;
     begin("query");
     request(QUrl("https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest"), true);
 }

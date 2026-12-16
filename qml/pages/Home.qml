@@ -86,7 +86,8 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             text: !home.showPower ? Strings.guidance
-                : service.installed ? Strings.serviceTitle + "  ·  " + (service.automatic ? Strings.autoOn : Strings.autoOff)
+                : service.installed ? (service.fromBatch ? Strings.batchService : Strings.serviceTitle)
+                    + "  ·  " + (service.automatic ? Strings.autoOn : Strings.autoOff)
                 : connection.strategy && service.status === "Off" ? (service.automatic ? Strings.installAuto : Strings.installManual)
                 : Strings.strategies + "  ·  " + connection.strategies.length
             font.pixelSize: 15

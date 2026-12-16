@@ -23,7 +23,7 @@ Native.SystemTrayIcon {
         previous = status
         if (!last || last === "Detecting" || !visible || host.active
                 || !Ui.preferences.notifications || !supportsMessages) return
-        if (!["Starting", "Stopping", "Restarting", "Detecting"].includes(status))
+        if (!["Starting", "Stopping", "Restarting", "Detecting", "Confirming"].includes(status))
             showMessage("Zapret GUI", Strings.states[status])
     }
 

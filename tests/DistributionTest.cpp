@@ -6,7 +6,9 @@
 #include "core/ProcessController.h"
 #include "core/ServiceController.h"
 #include "platform/Instance.h"
+#include "platform/DriverCleanup.h"
 #include "platform/Startup.h"
+#include "platform/ServiceFolder.h"
 #include "zapret/ServiceCommand.h"
 
 #include <QCryptographicHash>
@@ -118,6 +120,8 @@ public:
     QString error, failAction;
     QStringList steps;
     bool keepDriver = false;
+    Service::FolderAccess access = Service::FolderAccess::Protected;
+    Service::FolderAccess folderAccess(const QString &) const override { return access; }
     Service::Snapshot inspect() const override { return snapshot; }
     QString apply(const Service::Request &request) override
     {
@@ -129,7 +133,7 @@ public:
             return "conflict";
         const auto action = request.action;
         if (action == "install" || action == "reinstall")
-            snapshot = {"stopped", request.command, request.target.strategy, request.automatic};
+            snapshot = {"stopped", request.command, request.target.strategy, request.automatic, request.expected.flowseal};
         else if (action == "remove" || action == "rollback") {
             snapshot = {"missing"};
             if (action == "remove" && keepDriver)
@@ -621,9 +625,12 @@ private slots:
     {
         QTest::addColumn<int>("theme");
         QTest::addColumn<int>("language");
-        QTest::newRow("dark") << 1 << 0;
-        QTest::newRow("light") << 2 << 1;
-        QTest::newRow("auto") << 0 << 0;
+        QTest::addColumn<bool>("batch");
+        QTest::newRow("dark") << 1 << 0 << false;
+        QTest::newRow("light") << 2 << 1 << false;
+        QTest::newRow("auto") << 0 << 0 << false;
+        QTest::newRow("batchRunning") << 0 << 0 << true;
+        QTest::newRow("batchStopped") << 2 << 1 << true;
     }
 
     void prepare(Connection &connection, ProcessController &controller)
@@ -925,6 +932,278 @@ private slots:
         QCOMPARE(backend.calls.load(), 0);
     }
 
+    void serviceBatchConfig()
+    {
+        const auto command = Flowseal::servicePrefix(folder) + " --test";
+        auto config = [](const QString &line, const QString &stem, const QString &display = "zapret",
+                         bool own = true, const QString &account = "LocalSystem") {
+            return Service::Snapshot::fromConfig("running", line, true, display, stem, own, account);
+        };
+        const auto valid = config(command, "general (ALT2)");
+        QVERIFY(valid.flowseal);
+        QCOMPARE(valid.strategy, "general (ALT2).bat");
+        QCOMPARE(valid.flowsealFolder(), folder);
+        QVERIFY(valid.belongsTo(folder));
+        for (const auto &invalid : {
+                 config(command, ""), config(command, "../general"), config(command, "service"),
+                 config(command, "general", "another"), config(command, "general", "zapret", false),
+                 config(command, "general", "zapret", true, "LocalService"),
+                 config("\"C:\\other.exe\" --chdir --test", "general"),
+                 config("\"C:\\bad\\..\\bin\\winws2.exe\" --chdir --test", "general"),
+                 config("\"\\\\server\\share\\bin\\winws2.exe\" --chdir --test", "general"),
+                 config(Flowseal::servicePrefix(folder) + "Extra --test", "general")}) {
+            QVERIFY(!invalid.flowseal);
+            QVERIFY(!invalid.belongsTo(folder));
+            QVERIFY(invalid.flowsealFolder().isEmpty());
+        }
+    }
+
+    void serviceBatchDiscovery_data()
+    {
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<bool>("saved");
+        QTest::newRow("running") << QString("running") << false;
+        QTest::newRow("stopped") << QString("stopped") << true;
+    }
+
+    void serviceBatchDiscovery()
+    {
+        QFETCH(QString, state);
+        QFETCH(bool, saved);
+        if (saved) {
+            Connection previous;
+            previous.check(QUrl::fromLocalFile(folder));
+            QTRY_VERIFY(previous.stage().isEmpty());
+            previous.choose("general.bat");
+            QTRY_COMPARE(previous.strategy(), "general.bat");
+        }
+
+        const auto root = folder + "/Flowseal 2.0.0";
+        for (const auto &name : files)
+            writeFile(root + "/" + name, sample(name));
+        const auto bat = "start \"Test\" /min \"%BIN%winws2.exe\" --test";
+        writeFile(root + "/general (ALT2).bat", bat);
+        writeFile(root + "/general.bat", QByteArray(bat) + " --other");
+        writeFile(root + "/utils/youtube_ws.enabled", "mode=disabled");
+        const auto list = root + "/lists/list-general-user.txt";
+        writeFile(list, "keep.example\r\n");
+        FakeProcess fake;
+        FakeService backend;
+        backend.snapshot = Service::Snapshot::fromConfig(state, Flowseal::servicePrefix(root) + " --test",
+            !saved, "zapret", "general (ALT2)", true, "LocalSystem");
+        const auto initial = backend.snapshot;
+        {
+            Connection c;
+            ProcessController process(c, fake);
+            ServiceController service(c, process, backend);
+            QTRY_COMPARE(c.strategy(), "general (ALT2).bat");
+            QCOMPARE(c.folder(), QDir::toNativeSeparators(root));
+            QCOMPARE(service.state(), state);
+            QVERIFY(service.fromBatch());
+            QCOMPARE(service.automatic(), !saved);
+            QCOMPARE(service.running(), state == "running");
+            QTRY_VERIFY(service.canToggle());
+            QCOMPARE(service.canRestart(), state == "running");
+            QCOMPARE(backend.calls.load(), 0);
+            QVERIFY(backend.snapshot == initial);
+            QVERIFY(!QFileInfo::exists(root + "/lists/ipset-exclude-user.txt"));
+        }
+        QCOMPARE(backend.calls.load(), 0);
+        Connection reopened;
+        ProcessController process(reopened, fake);
+        ServiceController service(reopened, process, backend);
+        QTRY_COMPARE(service.state(), state);
+        QTRY_VERIFY(service.canToggle());
+        QCOMPARE(reopened.strategy(), initial.strategy);
+        QCOMPARE(backend.calls.load(), 0);
+        if (!service.running()) {
+            service.toggle();
+            QTRY_VERIFY(service.running());
+            QCOMPARE(backend.steps, QStringList({"start"}));
+        }
+        service.restart();
+        QTRY_VERIFY(!service.busy());
+        QCOMPARE(backend.steps.last(2), QStringList({"stop", "start"}));
+        service.choose("general.bat");
+        QTRY_COMPARE(service.strategy(), "general.bat");
+        QVERIFY(backend.snapshot.flowseal);
+        QVERIFY(service.running());
+        QCOMPARE(backend.steps.last(3), QStringList({"stop", "reinstall", "start"}));
+        QCOMPARE(service.automatic(), !saved);
+        service.setAutomatic(saved);
+        QTRY_COMPARE(service.automatic(), saved);
+        service.toggle();
+        QTRY_COMPARE(service.state(), "missing");
+        QCOMPARE(backend.steps.last(2), QStringList({"stop", "remove"}));
+        QCOMPARE(fake.attempts.load(), 0);
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(list, data), "");
+        QCOMPARE(data.value(), "keep.example\r\n");
+    }
+
+    void serviceBatchSavedFolder()
+    {
+        {
+            Connection previous;
+            previous.check(QUrl::fromLocalFile(folder));
+            QTRY_VERIFY(previous.stage().isEmpty());
+            QVERIFY(previous.strategy().isEmpty());
+        }
+        FakeProcess fake;
+        FakeService backend;
+        backend.snapshot = Service::Snapshot::fromConfig("stopped", Flowseal::servicePrefix(folder) + " --test",
+            true, "zapret", "general (ALT2)", true, "LocalSystem");
+        Connection c;
+        ProcessController process(c, fake);
+        ServiceController service(c, process, backend);
+        QTRY_COMPARE(c.strategy(), "general (ALT2).bat");
+        QVERIFY(service.fromBatch());
+        service.choose("general.bat");
+        QTRY_COMPARE(c.strategy(), "general.bat");
+        service.refresh();
+        QTRY_COMPARE(service.state(), "stopped");
+        QCOMPARE(c.strategy(), "general.bat");
+        QCOMPARE(backend.calls.load(), 0);
+    }
+
+    void serviceBatchMissingStrategy()
+    {
+        FakeProcess fake;
+        FakeService backend;
+        backend.snapshot = Service::Snapshot::fromConfig("running", Flowseal::servicePrefix(folder) + " --test",
+            true, "zapret", "general (ALT999)", true, "LocalSystem");
+        Connection c;
+        ProcessController process(c, fake);
+        ServiceController service(c, process, backend);
+        QTRY_COMPARE(c.message(), "unrecognizedService");
+        QCOMPARE(service.state(), "otherRunning");
+        QVERIFY(c.folder().isEmpty());
+        QVERIFY(!service.canToggle());
+        QVERIFY(!service.canConfigure());
+        service.toggle();
+        service.restart();
+        QCOMPARE(backend.calls.load(), 0);
+        QCOMPARE(fake.attempts.load(), 0);
+    }
+
+    void serviceFolderAccess()
+    {
+        // Only the isolated user-writable fixture is inspected, never the SCM.
+        QCOMPARE(Service::inspectTree(folder), Service::FolderAccess::Writable);
+        QCOMPARE(Service::inspectTree(folder + "/missing"), Service::FolderAccess::Invalid);
+        QCOMPARE(Service::inspectTree(folder + "/bin/.."), Service::FolderAccess::Invalid);
+        QCOMPARE(Service::inspectTree("relative"), Service::FolderAccess::Invalid);
+    }
+
+    void driverCleanup()
+    {
+        const auto sys = folder + "/bin/WinDivert64.sys";
+        const auto dll = folder + "/bin/WinDivert.dll";
+        // An unknown DLL with the correct length and a matching discovery
+        // fingerprint is still untrusted. Neither probe may be called.
+        writeFile(dll, QByteArray(47616, 'x'));
+        Service::Request request{"remove", {}, {folder, "general.bat", "bin/winws2.exe"},
+                                 inspectFolder(folder, false).fingerprint};
+        QVERIFY(!request.fingerprint.isEmpty());
+        QCOMPARE(Service::inspectPath(folder), Service::FolderAccess::Writable);
+        int calls = 0;
+        const Service::DriverProbe probe{[&](const QString &) { ++calls; return true; },
+                                         [&](const QByteArray &) { ++calls; return true; }};
+        QVERIFY(!Service::canRemoveDriver(request, sys, true, probe));
+        QVERIFY(Service::canRemoveDriver(request, sys, false, probe));
+        QVERIFY(!Service::canRemoveDriver(request, folder + "/other/bin/WinDivert64.sys", false, probe));
+        request.action = "restart";
+        QVERIFY(!Service::canRemoveDriver(request, sys, false, probe));
+        request.action = "remove";
+        writeFile(dll, "changed");
+        QVERIFY(!Service::canRemoveDriver(request, sys, false, probe));
+        request.fingerprint.clear();
+        QVERIFY(!Service::canRemoveDriver(request, sys, false, probe));
+        QCOMPARE(calls, 0);
+    }
+
+    void serviceFolderWarning()
+    {
+        const auto bat = "start \"Test\" /min \"%BIN%winws2.exe\" --test";
+        writeFile(folder + "/general.bat", bat);
+        writeFile(folder + "/general (ALT2).bat", QByteArray(bat) + " --other");
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+        Connection c;
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        FakeService backend;
+        backend.access = Service::FolderAccess::Writable;
+        ServiceController service(c, process, backend);
+        QSignalSpy warnings(&service, &ServiceController::warningRequested);
+        prepare(c, process);
+        QTRY_VERIFY(service.canToggle());
+        service.toggle();
+        QTRY_COMPARE(warnings.size(), 1);
+        QCOMPARE(service.status(), "Confirming");
+        QCOMPARE(warnings.last().at(1).toString(), c.folder());
+        QCOMPARE(warnings.last().at(2).toString(), "general.bat");
+        QVERIFY(warnings.last().at(3).toBool());
+        service.toggle();
+        service.setAutomatic(false);
+        QVERIFY(!process.readyToStart());
+        service.resolveWarning(false);
+        QVERIFY(!service.busy());
+        QCOMPARE(backend.calls.load(), 0);
+
+        service.toggle();
+        QTRY_COMPARE(warnings.size(), 2);
+        service.resolveWarning(true);
+        service.resolveWarning(true);
+        QTRY_VERIFY(service.running());
+        QCOMPARE(backend.steps, QStringList({"install", "start"}));
+        service.choose("general (ALT2).bat");
+        QTRY_COMPARE(warnings.size(), 3);
+        QCOMPARE(warnings.last().at(2).toString(), "general (ALT2).bat");
+        QVERIFY(service.running());
+        QCOMPARE(backend.calls.load(), 2);
+        service.resolveWarning(false);
+        QCOMPARE(service.strategy(), "general.bat");
+        service.choose("general (ALT2).bat");
+        QTRY_COMPARE(warnings.size(), 4);
+        service.resolveWarning(true);
+        QTRY_COMPARE(service.strategy(), "general (ALT2).bat");
+        QCOMPARE(backend.steps.last(3), QStringList({"stop", "reinstall", "start"}));
+
+        service.setAutomatic(false);
+        QTRY_VERIFY(!service.automatic());
+        QCOMPARE(warnings.size(), 4);
+        service.setAutomatic(true);
+        QTRY_COMPARE(warnings.size(), 5);
+        QCOMPARE(warnings.last().at(0).toString(), "auto");
+        service.resolveWarning(true);
+        QTRY_VERIFY(service.automatic());
+        const int before = backend.calls.load();
+        service.restart();
+        QTRY_COMPARE(warnings.size(), 6);
+        backend.access = Service::FolderAccess::Invalid;
+        service.resolveWarning(true);
+        QTRY_COMPARE(service.message(), "unsafe");
+        QCOMPARE(backend.calls.load(), before);
+        QVERIFY(service.running());
+        backend.access = Service::FolderAccess::Writable;
+        service.restart();
+        QTRY_COMPARE(warnings.size(), 7);
+        backend.snapshot.automatic = false;
+        service.resolveWarning(true);
+        QTRY_COMPARE(service.message(), "conflict");
+        QCOMPARE(backend.calls.load(), before);
+        service.restart();
+        QTRY_COMPARE(warnings.size(), 8);
+        writeFile(folder + "/general.bat", "changed");
+        service.resolveWarning(true);
+        QTRY_COMPARE(service.message(), "changed");
+        QCOMPARE(backend.calls.load(), before);
+        service.toggle();
+        QTRY_COMPARE(service.state(), "missing");
+        QCOMPARE(warnings.size(), 8);
+        QCOMPARE(fake.attempts.load(), 0);
+    }
+
     void serviceFailures()
     {
         writeFile(folder + "/general.bat", "start \"Test\" /min \"%BIN%winws2.exe\" --test");
@@ -1001,6 +1280,7 @@ private slots:
     {
         QFETCH(int, theme);
         QFETCH(int, language);
+        QFETCH(bool, batch);
         QSettings settings;
         settings.setValue("Interface/appearance", theme);
         settings.setValue("Interface/language", language);
@@ -1015,6 +1295,11 @@ private slots:
         FakeProcess fake;
         ProcessController process(connection, fake);
         FakeService backend;
+        if (batch) {
+            writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+            backend.snapshot = Service::Snapshot::fromConfig(language ? "stopped" : "running",
+                Flowseal::servicePrefix(folder) + " --test", true, "zapret", "general (ALT12)", true, "LocalSystem");
+        }
         ServiceController service(connection, process, backend);
         FakeTools tools;
         DiagnosticsController diagnostics(connection, process, service, fake, tools);
@@ -1045,6 +1330,51 @@ private slots:
                 QVERIFY(window->grabWindow().save(dir + "/" + QString::number(theme) + state + ".png"));
             }
         };
+        if (batch) {
+            QTRY_VERIFY(service.fromBatch());
+            QTRY_VERIFY(service.canToggle());
+            auto *choice = window->findChild<QQuickItem *>("strategy");
+            auto *power = window->findChild<QQuickItem *>("power");
+            QVERIFY(choice && power && power->isEnabled());
+            QCOMPARE(choice->property("text").toString(), "general (ALT12).bat");
+            QCOMPARE(power->property("primary").toBool(), language == 0);
+            capture("batch");
+            backend.access = Service::FolderAccess::Writable;
+            auto *warning = window->findChild<QObject *>("serviceWarning");
+            auto *cancel = window->findChild<QQuickItem *>("cancelServiceWarning");
+            auto *accept = window->findChild<QQuickItem *>("acceptServiceWarning");
+            QVERIFY(warning && cancel && accept);
+            if (language) {
+                window->hide();
+                auto *toggle = window->findChild<QObject *>("trayToggle");
+                QVERIFY(toggle && QMetaObject::invokeMethod(toggle, "triggered"));
+            } else {
+                service.restart();
+            }
+            QTRY_VERIFY_WITH_TIMEOUT(service.status() == "Confirming" || !service.busy(), 2000);
+            QVERIFY2(service.status() == "Confirming", qPrintable(service.message()));
+            QTRY_VERIFY(window->isVisible());
+            QTRY_VERIFY(warning->property("opened").toBool());
+            QTRY_VERIFY(cancel->hasActiveFocus());
+            QCOMPARE(accept->property("text").toString(), language ? "Turn on Zapret" : "Перезапустить");
+            capture("warning");
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!service.busy());
+            QCOMPARE(backend.calls.load(), 0);
+            if (language) {
+                power->forceActiveFocus();
+                QTest::keyClick(window, Qt::Key_Return);
+                QTRY_VERIFY(warning->property("opened").toBool());
+                accept->forceActiveFocus();
+                QTest::keyClick(window, Qt::Key_Return);
+                QTRY_VERIFY(service.running());
+                QCOMPARE(backend.steps, QStringList({"start"}));
+            }
+            window->close();
+            QCOMPARE(backend.calls.load(), language ? 1 : 0);
+            QCOMPARE(fake.attempts.load(), 0);
+            return;
+        }
         capture("initial");
         QTest::keyClick(window, Qt::Key_4, Qt::ControlModifier);
         QTRY_COMPARE(window->property("page").toInt(), 3);
@@ -1395,6 +1725,23 @@ private slots:
         QTRY_VERIFY(reopened.stage().isEmpty());
         QCOMPARE(reopened.strategy(), c.strategies().first());
         if (c.version() == "2.0.0") {
+            // Exercise the real DLL hash on isolated download data only.
+            // No library is loaded and neither probe talks to Windows services.
+            const auto sys = c.folder() + "/bin/WinDivert64.sys";
+            Service::Request removal{"remove", {}, {c.folder(), c.strategy(), c.executable()}, c.fingerprint()};
+            bool idle = true;
+            int installed = 0, copies = 0;
+            const Service::DriverProbe probe{
+                [&](const QString &) { ++installed; return false; },
+                [&](const QByteArray &bytes) { ++copies; return idle && bytes.size() == 47616; }
+            };
+            QVERIFY(Service::canRemoveDriver(removal, sys, true, probe));
+            idle = false;
+            QVERIFY(!Service::canRemoveDriver(removal, sys, true, probe));
+            QVERIFY(!Service::canRemoveDriver(removal, sys + ".old", true, probe));
+            QVERIFY(Service::canRemoveDriver(removal, sys, false, probe));
+            QCOMPARE(installed, 0);
+            QCOMPARE(copies, 2);
             const auto actual = Flowseal::Settings::read(c.folder());
             QCOMPARE(actual.error, "");
             for (const auto &name : c.strategies()) {

@@ -44,6 +44,7 @@ Window {
         else close()
     }
     Tray { id: tray; host: window }
+    ServiceWarning { id: serviceWarning; host: window }
     readonly property bool managing: page === 2 && connected && connection.stage === ""
                                      && !process.locked
     property int controlTab: 0
@@ -63,6 +64,11 @@ Window {
             page = index
     }
     onClosing: event => {
+        if (serviceWarning.visible) {
+            event.accepted = false
+            serviceWarning.close()
+            return
+        }
         if (!allowClose && trayReady && Ui.preferences.closeToTray) {
             event.accepted = false
             hide()

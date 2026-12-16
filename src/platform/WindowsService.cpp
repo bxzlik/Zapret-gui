@@ -1,19 +1,39 @@
 #include "WindowsService.h"
 
 #include "WindowsProcess.h"
+#include "DriverCleanup.h"
+#include "ServiceFolder.h"
 #include "zapret/ServiceCommand.h"
 #include "zapret/Inspection.h"
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QUuid>
 #include <QScopeGuard>
 #include <qt_windows.h>
-#include <aclapi.h>
+#include <shlobj.h>
 #include <sddl.h>
 #include <memory>
 
+using Service::FolderAccess;
+using Service::inspectTree;
+
 namespace {
 using Handle = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>, decltype(&CloseServiceHandle)>;
-const QString label = "Zapret GUI - ";
+constexpr wchar_t serviceKey[] = L"SYSTEM\\CurrentControlSet\\Services\\zapret";
+constexpr wchar_t strategyValue[] = L"zapret-discord-youtube";
+
+QString strategyMarker()
+{
+    wchar_t value[260]{};
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, serviceKey, strategyValue, RRF_RT_REG_SZ,
+                     nullptr, value, &size) != ERROR_SUCCESS || size < sizeof(wchar_t)
+        || size % sizeof(wchar_t) != 0)
+        return {};
+    const auto marker = QString::fromWCharArray(value, size / sizeof(wchar_t) - 1);
+    return marker.contains(QChar::Null) ? QString() : marker;
+}
 
 QString failure(DWORD code = GetLastError())
 {
@@ -38,89 +58,14 @@ Service::Snapshot readService(SC_HANDLE service, DWORD *pid = nullptr)
     if (pid)
         *pid = status.dwProcessId;
     const QString display = QString::fromWCharArray(config->lpDisplayName);
-    const bool managed = display.startsWith(label) && config->dwServiceType == SERVICE_WIN32_OWN_PROCESS
-        && QString::fromWCharArray(config->lpServiceStartName).compare("LocalSystem", Qt::CaseInsensitive) == 0;
-    return {status.dwCurrentState == SERVICE_RUNNING ? "running"
-            : status.dwCurrentState == SERVICE_STOPPED ? "stopped" : "pending",
-            QString::fromWCharArray(config->lpBinaryPathName), managed ? display.mid(label.size()) : QString(),
-            config->dwStartType == SERVICE_AUTO_START};
-}
-
-// A LocalSystem service must not load a replaceable binary, DLL or Lua file.
-// Reject unfamiliar grants, redirected paths and unprivileged owners.
-bool protectedEntry(const QString &path)
-{
-    auto name = QDir::toNativeSeparators(path).toStdWString();
-    const auto attributes = GetFileAttributesW(name.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-        return false;
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    PSID owner = nullptr;
-    PACL acl = nullptr;
-    if (GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                              &owner, nullptr, &acl, nullptr, &descriptor) != ERROR_SUCCESS)
-        return false;
-    const auto cleanup = qScopeGuard([&] { LocalFree(descriptor); });
-    static const std::unique_ptr<void, decltype(&LocalFree)> installer([] {
-        PSID sid = nullptr;
-        ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", &sid);
-        return sid;
-    }(), LocalFree);
-    const auto trusted = [](PSID sid) {
-        return sid && (IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid)
-                       || (installer && EqualSid(sid, installer.get())));
-    };
-    if (!acl || !trusted(owner))
-        return false;
-    for (DWORD i = 0; i < acl->AceCount; ++i) {
-        void *ptr = nullptr;
-        if (!GetAce(acl, i, &ptr))
-            return false;
-        const auto ace = static_cast<ACCESS_ALLOWED_ACE *>(ptr);
-        if (ace->Header.AceFlags & INHERIT_ONLY_ACE || ace->Header.AceType == ACCESS_DENIED_ACE_TYPE)
-            continue;
-        constexpr DWORD writes = GENERIC_WRITE | GENERIC_ALL | DELETE | WRITE_DAC | WRITE_OWNER
-            | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_DELETE_CHILD | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA;
-        if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE
-            || ((ace->Mask & writes) && !trusted(&ace->SidStart)))
-            return false;
-    }
-    return true;
-}
-
-bool protectedTree(const QString &folder)
-{
-    auto path = QDir::fromNativeSeparators(folder);
-    if (GetDriveTypeW(QDir::toNativeSeparators(path.left(3)).toStdWString().c_str()) != DRIVE_FIXED)
-        return false;
-    for (auto parent = path; parent.size() > 3; parent = parent.left(parent.lastIndexOf('/'))) {
-        if (!protectedEntry(parent))
-            return false;
-    }
-    QStringList dirs{path};
-    int budget = 8192;
-    while (!dirs.isEmpty()) {
-        const auto dir = dirs.takeLast();
-        WIN32_FIND_DATAW entry;
-        const auto glob = QDir::toNativeSeparators(dir + "/*").toStdWString();
-        const auto search = FindFirstFileW(glob.c_str(), &entry);
-        if (search == INVALID_HANDLE_VALUE)
-            return false;
-        const auto close = qScopeGuard([&] { FindClose(search); });
-        do {
-            const auto name = QString::fromWCharArray(entry.cFileName);
-            if (name == "." || name == "..")
-                continue;
-            const auto file = dir + "/" + name;
-            if (--budget < 0 || !protectedEntry(file))
-                return false;
-            if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                dirs.append(file);
-        } while (FindNextFileW(search, &entry));
-        if (GetLastError() != ERROR_NO_MORE_FILES)
-            return false;
-    }
-    return true;
+    const QString state = status.dwCurrentState == SERVICE_RUNNING ? "running"
+                        : status.dwCurrentState == SERVICE_STOPPED ? "stopped" : "pending";
+    const bool supportedMode = config->dwStartType == SERVICE_AUTO_START
+                            || config->dwStartType == SERVICE_DEMAND_START;
+    return Service::Snapshot::fromConfig(state, QString::fromWCharArray(config->lpBinaryPathName),
+        config->dwStartType == SERVICE_AUTO_START, display, display == "zapret" ? strategyMarker() : QString(),
+        supportedMode && config->dwServiceType == SERVICE_WIN32_OWN_PROCESS,
+        QString::fromWCharArray(config->lpServiceStartName));
 }
 
 QString waitFor(SC_HANDLE handle, DWORD expected)
@@ -142,9 +87,9 @@ QString waitFor(SC_HANDLE handle, DWORD expected)
 
 // WinDivert 2.x uses the REFLECT layer for handle enumeration (windivertctl
 // list). Never install a driver to check it. Any event or error vetoes cleanup.
-bool driverIdle(const QString &folder)
+bool driverIdle(const QString &library)
 {
-    const auto dll = QDir::toNativeSeparators(QDir(folder).filePath("bin/WinDivert.dll")).toStdWString();
+    const auto dll = QDir::toNativeSeparators(library).toStdWString();
     const auto module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module)
         return false;
@@ -170,6 +115,44 @@ bool driverIdle(const QString &folder)
     return !receive(handle, event, sizeof(event), &length, nullptr) && GetLastError() == ERROR_NO_DATA;
 }
 
+bool driverIdleFromCopy(const QByteArray &bytes)
+{
+    PWSTR programs = nullptr;
+    const auto release = qScopeGuard([&] { CoTaskMemFree(programs); });
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programs)))
+        return false;
+    const auto root = QDir::fromNativeSeparators(QString::fromWCharArray(programs));
+    if (Service::inspectPath(root) != FolderAccess::Protected)
+        return false;
+
+    // Create a unique file with a protected ACL from the first instant.
+    // Granting write access to the user's SID would also allow unelevated apps.
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr))
+        return false;
+    const auto freeDescriptor = qScopeGuard([&] { LocalFree(descriptor); });
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+    const auto file = root + "/ZapretGUI-" + QUuid::createUuid().toString(QUuid::Id128) + ".dll";
+    const auto native = QDir::toNativeSeparators(file).toStdWString();
+    const auto handle = CreateFileW(native.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW,
+                                    FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    const auto remove = qScopeGuard([&] { DeleteFileW(native.c_str()); });
+    DWORD written = 0;
+    const bool saved = WriteFile(handle, bytes.constData(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    if (!CloseHandle(handle) || !saved || written != bytes.size()
+        || Service::inspectPath(file) != FolderAccess::Protected)
+        return false;
+    QFile library(file);
+    if (!library.open(QIODevice::ReadOnly) || library.read(bytes.size() + 1) != bytes)
+        return false;
+    library.close();
+    // driverIdle unloads the DLL before the scope guard deletes the copy.
+    return driverIdle(file);
+}
+
 bool releaseDriver(SC_HANDLE manager, const Service::Request &request)
 {
     Handle driver(OpenServiceW(manager, L"WinDivert",
@@ -183,22 +166,28 @@ bool releaseDriver(SC_HANDLE manager, const Service::Request &request)
     if (!QueryServiceConfigW(driver.get(), config, sizeof(buffer), &size)
         || config->dwServiceType != SERVICE_KERNEL_DRIVER || config->dwStartType != SERVICE_DEMAND_START)
         return false;
-    const auto &folder = request.target.folder;
-    if (!Flowseal::matchesDriver(folder, QString::fromWCharArray(config->lpBinaryPathName))
-        || !protectedTree(folder) || request.fingerprint.isEmpty()
-        || inspectFolder(folder, false).fingerprint != request.fingerprint)
-        return false;
-
     SERVICE_STATUS status{};
-    if (!QueryServiceStatus(driver.get(), &status))
+    if (!QueryServiceStatus(driver.get(), &status)
+        || (status.dwCurrentState != SERVICE_RUNNING && status.dwCurrentState != SERVICE_STOPPED))
         return false;
-    if (status.dwCurrentState == SERVICE_RUNNING) {
-        if (WindowsProcess().probe() != Run::State::Off || !driverIdle(folder)
+    const bool running = status.dwCurrentState == SERVICE_RUNNING;
+    if ((running && WindowsProcess().probe() != Run::State::Off)
+        || !Service::canRemoveDriver(request, QString::fromWCharArray(config->lpBinaryPathName),
+                                     running, {driverIdle, driverIdleFromCopy}))
+        return false;
+    // The configuration or state may have changed during file verification.
+    const auto path = QString::fromWCharArray(config->lpBinaryPathName);
+    const auto state = status.dwCurrentState;
+    if (!QueryServiceConfigW(driver.get(), config, sizeof(buffer), &size)
+        || config->dwServiceType != SERVICE_KERNEL_DRIVER || config->dwStartType != SERVICE_DEMAND_START
+        || QString::fromWCharArray(config->lpBinaryPathName) != path
+        || !QueryServiceStatus(driver.get(), &status) || status.dwCurrentState != state)
+        return false;
+    if (running) {
+        if (WindowsProcess().probe() != Run::State::Off
             || !ControlService(driver.get(), SERVICE_CONTROL_STOP, &status)
             || !waitFor(driver.get(), SERVICE_STOPPED).isEmpty())
             return false;
-    } else if (status.dwCurrentState != SERVICE_STOPPED) {
-        return false;
     }
     // WinDivert normally marks its own driver service for deletion at startup.
     return DeleteService(driver.get()) || GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE;
@@ -217,7 +206,12 @@ Service::Snapshot WindowsService::inspect() const
     return readService(service.get());
 }
 
-QString WindowsService::perform(const Service::Request &request)
+Service::FolderAccess WindowsService::folderAccess(const QString &folder) const
+{
+    return inspectTree(folder);
+}
+
+QString WindowsService::perform(Service::Request &request)
 {
     // Serialize with diagnostic tests and service changes in other Windows sessions as well.
     std::unique_ptr<void, decltype(&CloseHandle)> guard(
@@ -237,11 +231,15 @@ QString WindowsService::apply(const Service::Request &request)
     const bool install = action == "install";
     const bool configure = install || action == "reinstall";
     const auto &folder = request.target.folder;
-    if (action == "auto" && !protectedTree(folder))
-        return "unsafe";
-    if (configure || action == "start" || (action == "stop" && !request.command.isEmpty())) {
-        if (!protectedTree(folder))
+    const bool launching = configure || action == "start" || (action == "stop" && !request.command.isEmpty());
+    if (action == "auto" || launching) {
+        const auto access = folderAccess(folder);
+        if (access == FolderAccess::Invalid)
             return "unsafe";
+        if (access == FolderAccess::Writable && !request.writableConfirmed)
+            return "changed";
+    }
+    if (launching) {
         QString checked;
         if (!Flowseal::serviceCommand(request.target, request.fingerprint, checked).isEmpty()
             || checked != request.command)
@@ -254,7 +252,7 @@ QString WindowsService::apply(const Service::Request &request)
     if (!manager)
         return failure();
     const auto command = request.command.toStdWString();
-    const auto display = (label + request.target.strategy).toStdWString();
+    const auto display = (Service::guiLabel + request.target.strategy).toStdWString();
     if (install) {
         if (inspect().state != "missing")
             return "conflict";
@@ -306,9 +304,34 @@ QString WindowsService::apply(const Service::Request &request)
     }
     if (auto error = Flowseal::initializeLists(folder); !error.isEmpty())
         return error;
-    if (action == "reinstall")
-        return ChangeServiceConfigW(service.get(), SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
-            command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, display.c_str()) ? QString() : failure();
+    if (action == "reinstall") {
+        // Preserve the original manager's display name and its strategy marker.
+        const bool updateMarker = current.flowseal && current.strategy != request.target.strategy;
+        HKEY key = nullptr;
+        if (updateMarker) {
+            const auto code = RegOpenKeyExW(HKEY_LOCAL_MACHINE, serviceKey, 0, KEY_SET_VALUE, &key);
+            if (code != ERROR_SUCCESS)
+                return failure(code);
+        }
+        const auto close = qScopeGuard([&] { if (key) RegCloseKey(key); });
+        const auto configureCommand = [&](const wchar_t *line) {
+            return ChangeServiceConfigW(service.get(), SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
+                line, nullptr, nullptr, nullptr, nullptr, nullptr, current.flowseal ? nullptr : display.c_str());
+        };
+        if (!configureCommand(command.c_str()))
+            return failure();
+        if (updateMarker) {
+            const auto stem = request.target.strategy.chopped(4).toStdWString();
+            const auto code = RegSetValueExW(key, strategyValue, 0, REG_SZ,
+                reinterpret_cast<const BYTE *>(stem.c_str()), DWORD((stem.size() + 1) * sizeof(wchar_t)));
+            if (code != ERROR_SUCCESS) {
+                if (!configureCommand(current.command.toStdWString().c_str()))
+                    return "conflict";
+                return failure(code);
+            }
+        }
+        return {};
+    }
     if (action != "start" || current.command != request.command)
         return "conflict";
     if (!StartServiceW(service.get(), 0, nullptr))

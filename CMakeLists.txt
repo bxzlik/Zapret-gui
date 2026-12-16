@@ -30,6 +30,8 @@ add_library(distribution STATIC
     src/zapret/Flowseal.cpp
     src/zapret/Hosts.cpp
     src/platform/ListFiles.cpp
+    src/platform/ServiceFolder.cpp
+    src/platform/DriverCleanup.cpp
     src/zapret/ListDocument.cpp
     src/core/ListEditor.cpp
     src/zapret/Inspection.cpp
@@ -38,7 +40,7 @@ add_library(distribution STATIC
     src/core/ProcessController.cpp
 )
 target_include_directories(distribution PUBLIC src)
-target_link_libraries(distribution PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Concurrent miniz)
+target_link_libraries(distribution PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Concurrent miniz advapi32)
 
 add_executable(ZapretStartup WIN32 src/platform/StartupLauncher.cpp)
 target_link_libraries(ZapretStartup PRIVATE shell32)
@@ -71,6 +73,7 @@ set(qml_files
     qml/kit/SignalArt.qml
     qml/shell/TitleBar.qml
     qml/shell/Tray.qml
+    qml/shell/ServiceWarning.qml
     qml/shell/Rail.qml
     qml/pages/Home.qml
     qml/pages/Lists.qml

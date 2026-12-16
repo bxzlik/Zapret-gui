@@ -1,17 +1,29 @@
 #pragma once
 
 #include "ProcessController.h"
+#include <optional>
 
 namespace Service {
+inline const QString guiLabel = "Zapret GUI - ";
+
 struct Snapshot {
     QString state = "checking";
     QString command;
     QString strategy;
     bool automatic = false;
+    bool flowseal = false;
+
+    // service.bat stores the BAT stem separately from the service command.
+    static Snapshot fromConfig(const QString &state, const QString &command, bool automatic,
+                               const QString &display, const QString &marker, bool ownProcess,
+                               const QString &account);
+    QString flowsealFolder() const;
 
     bool operator==(const Snapshot &) const = default;
     bool belongsTo(const QString &folder) const;
 };
+
+enum class FolderAccess { Protected, Writable, Invalid };
 
 struct Request {
     QString action;
@@ -20,6 +32,7 @@ struct Request {
     QString fingerprint;
     QString command;
     bool automatic = true;
+    bool writableConfirmed = false;
 };
 
 class Backend {
@@ -28,7 +41,10 @@ public:
     virtual Snapshot inspect() const = 0;
     // All steps recheck the expected SCM snapshot. A failed start must not leave
     // a newly created automatic service behind.
-    virtual QString perform(const Request &request);
+    virtual QString perform(Request &request);
+
+protected:
+    virtual FolderAccess folderAccess(const QString &folder) const = 0;
     virtual QString apply(const Request &request) = 0;
 };
 } // namespace Service
@@ -44,6 +60,7 @@ class ServiceController final : public QObject
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool running READ running NOTIFY changed)
     Q_PROPERTY(bool installed READ installed NOTIFY changed)
+    Q_PROPERTY(bool fromBatch READ fromBatch NOTIFY changed)
     Q_PROPERTY(bool canToggle READ canToggle NOTIFY changed)
     Q_PROPERTY(bool canRestart READ canRestart NOTIFY changed)
     Q_PROPERTY(bool canConfigure READ canConfigure NOTIFY changed)
@@ -59,6 +76,7 @@ public:
     QString status() const;
     bool running() const { return state() == "running"; }
     bool installed() const { return running() || state() == "stopped"; }
+    bool fromBatch() const { return m_snapshot.flowseal && installed(); }
     bool canToggle() const;
     bool canRestart() const;
     bool canConfigure() const;
@@ -68,17 +86,26 @@ public:
     Q_INVOKABLE void choose(const QString &strategy);
     Q_INVOKABLE void setAutomatic(bool value);
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void resolveWarning(bool proceed);
 
 signals:
     void changed();
     void restarted();
+    void warningRequested(QString action, QString folder, QString strategy, bool automatic);
 
 private:
+    void discover();
     bool idle() const;
     bool supported() const;
     void execute(const QString &action, const QString &choice = {});
     void rememberMode(bool value);
-    struct Result { Service::Snapshot snapshot; QString message; };
+    void submit(const Service::Request &request);
+    void finishOperation();
+    struct Result {
+        Service::Snapshot snapshot;
+        QString message;
+        std::optional<Service::Request> warning;
+    };
     Connection &m_connection;
     ProcessController &m_process;
     Service::Backend &m_backend;
@@ -87,6 +114,8 @@ private:
     QFutureWatcher<Result> m_worker;
     QString m_message;
     QString m_action;
+    std::optional<Service::Request> m_warning;
     bool m_automatic = true;
     bool m_pending = false;
+    bool m_discover = true;
 };

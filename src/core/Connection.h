@@ -34,6 +34,7 @@ public:
     QString executable() const { return m_active.executable; }
     QString fingerprint() const { return m_active.fingerprint; }
 
+    void connectService(const QString &folder, const QString &strategy);
     void rememberStrategy(const QString &name);
     void lockForOperation() { m_locked = true; }
     void releaseRun() { m_locked = false; }
@@ -68,6 +69,8 @@ private:
     QString m_message;
     QString m_detail;
     bool m_rechecking = false;
+    bool m_discovering = false;
+    bool m_userSelected = false;
     bool m_locked = false;
     int m_progress = 0;
 };

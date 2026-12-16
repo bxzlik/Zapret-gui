@@ -2,7 +2,41 @@
 
 #include "Connection.h"
 #include "zapret/ServiceCommand.h"
+#include <QRegularExpression>
 #include <QtConcurrentRun>
+
+Service::Snapshot Service::Snapshot::fromConfig(const QString &state, const QString &command, bool automatic,
+                                                const QString &display, const QString &marker, bool ownProcess,
+                                                const QString &account)
+{
+    Snapshot result{state, command, {}, automatic};
+    if (!ownProcess || account.compare("LocalSystem", Qt::CaseInsensitive) != 0)
+        return result;
+    if (display.startsWith(guiLabel)) {
+        result.strategy = display.mid(guiLabel.size());
+    } else if (display == "zapret" && !marker.isEmpty()) {
+        result.strategy = marker + ".bat";
+        result.flowseal = true;
+        if (result.flowsealFolder().isEmpty()) {
+            result.flowseal = false;
+            result.strategy.clear();
+        }
+    }
+    return result;
+}
+
+QString Service::Snapshot::flowsealFolder() const
+{
+    if (!flowseal)
+        return {};
+    static const QRegularExpression pattern(
+        R"re(^"([A-Za-z]:\\[^":\r\n]+)\\bin\\winws2\.exe" --chdir +--[a-z])re",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto folder = QDir::fromNativeSeparators(pattern.match(command).captured(1));
+    if (folder.isEmpty() || QDir::cleanPath(folder) != folder || !belongsTo(folder))
+        return {};
+    return folder;
+}
 
 bool Service::Snapshot::belongsTo(const QString &folder) const
 {
@@ -10,7 +44,7 @@ bool Service::Snapshot::belongsTo(const QString &folder) const
     return target.valid() && command.startsWith(Flowseal::servicePrefix(folder) + " ", Qt::CaseInsensitive);
 }
 
-QString Service::Backend::perform(const Request &input)
+QString Service::Backend::perform(Request &input)
 {
     auto request = input;
     const auto action = request.action;
@@ -20,16 +54,37 @@ QString Service::Backend::perform(const Request &input)
     if (!creating && (!original.belongsTo(request.target.folder)
                       || (original.state != "running" && original.state != "stopped")))
         return "conflict";
-    if (action == "auto" || action == "manual")
+    if (action == "manual")
         return creating ? QString("conflict") : apply(request);
+    const bool autoStart = action == "auto";
+    if (autoStart && creating)
+        return "conflict";
     if ((removing && creating) || (action == "enable" && original.state == "running")
         || (action == "restart" && original.state != "running")
-        || (!removing && action != "enable" && action != "restart"))
+        || (!removing && !autoStart && action != "enable" && action != "restart"))
         return "conflict";
     if (!removing) {
-        const auto error = Flowseal::serviceCommand(request.target, request.fingerprint, request.command);
-        if (!error.isEmpty())
-            return error;
+        const auto access = folderAccess(request.target.folder);
+        if (access == FolderAccess::Invalid)
+            return "unsafe";
+        if (autoStart) {
+            if (request.fingerprint.isEmpty()
+                || inspectFolder(request.target.folder, false).fingerprint != request.fingerprint)
+                return "changed";
+        } else {
+            const auto error = Flowseal::serviceCommand(request.target, request.fingerprint, request.command);
+            if (!error.isEmpty())
+                return error;
+            if (input.writableConfirmed && input.command != request.command)
+                return "changed";
+        }
+        // No service changes, including stopping the current strategy, before consent.
+        if (access == FolderAccess::Writable && !input.writableConfirmed) {
+            input.command = request.command;
+            return "confirmFolder";
+        }
+        if (autoStart)
+            return apply(request);
     }
     const auto step = [&](const QString &name) {
         request.action = name;
@@ -46,7 +101,7 @@ QString Service::Backend::perform(const Request &input)
     if (creating || original.command != request.command || original.strategy != request.target.strategy) {
         if (const auto error = step(creating ? "install" : "reinstall"); !error.isEmpty())
             return error;
-        request.expected = {"stopped", request.command, request.target.strategy, request.automatic};
+        request.expected = {"stopped", request.command, request.target.strategy, request.automatic, original.flowseal};
     }
     const auto error = step("start");
     if (!error.isEmpty() && creating && inspect() == request.expected) {
@@ -62,6 +117,7 @@ ServiceController::ServiceController(Connection &connection, ProcessController &
     m_automatic = QSettings().value("Interface/serviceAutomatic", true).toBool();
     connect(&connection, &Connection::changed, this, [this] {
         m_message.clear();
+        discover();
         emit changed();
     });
     connect(&process, &ProcessController::changed, this, &ServiceController::changed);
@@ -73,6 +129,14 @@ ServiceController::ServiceController(Connection &connection, ProcessController &
             if (m_snapshot.state != "missing" || m_message != "driverKept")
                 m_message.clear();
         }
+        discover();
+        if (result.warning) {
+            m_warning = result.warning;
+            const auto &r = *m_warning;
+            emit warningRequested(r.action, r.target.folder, r.target.strategy, r.automatic);
+            emit changed();
+            return;
+        }
         if (busy()) {
             const auto action = m_action;
             if (installed() && (action == "enable" || action == "restart")
@@ -81,10 +145,7 @@ ServiceController::ServiceController(Connection &connection, ProcessController &
             m_message = result.message;
             if (installed() && m_automatic != m_snapshot.automatic)
                 rememberMode(m_snapshot.automatic);
-            m_action.clear();
-            m_connection.releaseRun();
-            m_process.setServiceBusy(false);
-            m_process.checkStatus();
+            finishOperation();
             if (action == "restart" && running() && result.message.isEmpty())
                 emit restarted();
         }
@@ -106,22 +167,38 @@ ServiceController::~ServiceController()
 
 void ServiceController::refresh()
 {
-    if (m_pending)
+    if (m_pending || m_warning)
         return;
     m_pending = true;
     m_worker.setFuture(QtConcurrent::run([this] { return Result{m_backend.inspect(), {}}; }));
 }
 
+void ServiceController::discover()
+{
+    // Do this once, after both the saved connection and the initial SCM query
+    // are ready. Later status polls must never replace a user's open editor.
+    if (!m_discover || !m_connection.stage().isEmpty() || m_snapshot.state == "checking"
+        || m_snapshot.state == "pending")
+        return;
+    m_discover = false;
+    const auto folder = m_snapshot.flowsealFolder();
+    if (!folder.isEmpty() && (m_snapshot.state == "running" || m_snapshot.state == "stopped"))
+        m_connection.connectService(folder, strategy());
+}
+
 QString ServiceController::state() const
 {
     if ((m_snapshot.state == "running" || m_snapshot.state == "stopped")
-        && !m_snapshot.belongsTo(m_connection.folder()))
+        && (!m_snapshot.belongsTo(m_connection.folder())
+            || (m_snapshot.flowseal && (!supported() || !m_connection.strategies().contains(strategy())))))
         return m_snapshot.state == "running" ? "otherRunning" : "otherStopped";
     return m_snapshot.state;
 }
 
 QString ServiceController::status() const
 {
+    if (m_warning)
+        return "Confirming";
     if (m_action == "remove")
         return "Stopping";
     if (m_action == "enable")
@@ -222,22 +299,65 @@ void ServiceController::setAutomatic(bool value)
 
 void ServiceController::execute(const QString &action, const QString &choice)
 {
-    auto previous = m_worker.future();
     Service::Request request{action, m_snapshot,
         {m_connection.folder(), choice.isEmpty() ? m_connection.strategy() : choice, m_connection.executable()},
         m_connection.fingerprint(), {}, automatic()};
-    m_pending = true;
+    if (action == "auto") {
+        request.target.strategy = m_snapshot.strategy;
+        request.automatic = true;
+    }
     m_action = action;
     m_message.clear();
     if (action == "remove" && m_automatic != automatic())
         rememberMode(automatic());
     m_connection.lockForOperation();
     m_process.setServiceBusy(true);
+    submit(request);
+}
+
+void ServiceController::finishOperation()
+{
+    m_action.clear();
+    m_connection.releaseRun();
+    m_process.setServiceBusy(false);
+    m_process.checkStatus();
+}
+
+void ServiceController::resolveWarning(bool proceed)
+{
+    if (!m_warning)
+        return;
+    auto request = std::move(*m_warning);
+    m_warning.reset();
+    if (!proceed) {
+        finishOperation();
+        emit changed();
+        refresh();
+        return;
+    }
+    request.writableConfirmed = true;
+    submit(request);
+}
+
+void ServiceController::submit(const Service::Request &request)
+{
+    auto previous = m_worker.future();
+    m_pending = true;
     emit changed();
-    m_worker.setFuture(QtConcurrent::run([this, request, previous]() mutable {
+    m_worker.setFuture(QtConcurrent::run([this, request = request, previous]() mutable {
         previous.waitForFinished();
+        if (request.writableConfirmed) {
+            auto current = m_backend.inspect();
+            if (current != request.expected)
+                return Result{current, "conflict"};
+        }
         auto error = m_backend.perform(request);
         auto snapshot = m_backend.inspect();
+        if (error == "confirmFolder") {
+            if (snapshot != request.expected)
+                return Result{snapshot, "conflict"};
+            return Result{snapshot, {}, request};
+        }
         if (error.isEmpty() && (request.action == "enable" || request.action == "restart")
             && (snapshot.state != "running" || snapshot.strategy != request.target.strategy
                 || !snapshot.belongsTo(request.target.folder)))
