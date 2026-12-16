@@ -7,6 +7,7 @@ Window {
     id: window
     required property var platform
     required property var connection
+    required property var process
     readonly property bool connected: connection.strategies.length > 0
     required property var chrome
     property int page: 0
@@ -52,7 +53,13 @@ Window {
                 visible: window.page === 0
                 Glyph { visible: window.connected; symbol: "check"; size: 17; color: Ui.text }
                 Rectangle { visible: !window.connected; anchors.verticalCenter: parent.verticalCenter; color: Ui.subtle; width: 7; height: 7; radius: 4 }
-                Text { text: window.connected ? Strings.connected : Strings.disconnected; color: Ui.muted; font.pixelSize: 14 }
+                Text {
+                    text: window.connected ? "Flowseal  ·  " + (window.connection.version || Strings.unknown)
+                         : ["Service", "External"].includes(window.process.status)
+                            ? Strings.states[window.process.status] : Strings.disconnected
+                    color: Ui.muted
+                    font.pixelSize: 14
+                }
             }
         }
         Loader {
@@ -75,6 +82,7 @@ Window {
         id: home
         Home {
             connection: window.connection
+            process: window.process
             onBrowse: picker.open()
         }
     }

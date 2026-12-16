@@ -9,6 +9,7 @@ struct Inspection
 {
     QString folder;
     QString version;
+    QString executable;
     QStringList strategies;
     QString fingerprint;
     QString error;

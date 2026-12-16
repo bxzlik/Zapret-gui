@@ -1,4 +1,5 @@
 #include "core/Connection.h"
+#include "core/ProcessController.h"
 
 #include <QCryptographicHash>
 #include <QFontDatabase>
@@ -6,7 +7,9 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStyleHints>
 #include <QTest>
+#include <QThread>
 #include <miniz.h>
 
 static const QStringList files{
@@ -57,6 +60,42 @@ static Release releaseFor(const QByteArray &data)
     r.digest = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
     return r;
 }
+
+// This target never links the Windows process backend.
+class FakeProcess final : public Run::Backend
+{
+public:
+    using State = Run::State;
+    std::atomic<State> external{State::Off};
+    std::atomic<State> launchResult{State::Running};
+    std::atomic<State> stopResult{State::Off};
+    std::atomic_bool exited{false};
+    std::atomic_int attempts{0};
+    std::atomic_int starts{0};
+    std::atomic_int stops{0};
+
+    State probe() const override { return external; }
+    State run(const Run::Target &target, const std::atomic_bool &stop,
+              const std::function<void()> &ready) override
+    {
+        ++attempts;
+        if (external != State::Off)
+            return external;
+        if (target.executable != "bin/winws2.exe" || !target.valid())
+            return State::LaunchFailed;
+        if (launchResult != State::Running)
+            return launchResult;
+        ++starts;
+        ready();
+        while (!stop) {
+            if (exited)
+                return State::UnexpectedExit;
+            QThread::msleep(5);
+        }
+        ++stops;
+        return stopResult;
+    }
+};
 
 class DistributionTest : public QObject
 {
@@ -206,6 +245,140 @@ private slots:
         QTest::newRow("auto") << 0 << 0;
     }
 
+    void prepare(Connection &connection, ProcessController &controller)
+    {
+        connection.check(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(connection.stage().isEmpty());
+        connection.choose("general.bat");
+        QTRY_VERIFY(controller.canToggle());
+    }
+
+    void lifecycle()
+    {
+        Connection c;
+        FakeProcess fake;
+        {
+            ProcessController p(c, fake);
+            prepare(c, p);
+            p.toggle();
+            p.toggle();
+            p.restart();
+            QCOMPARE(p.status(), "Starting");
+            QTRY_VERIFY(p.running());
+            QCOMPARE(fake.starts.load(), 1);
+            c.check(QUrl::fromLocalFile(folder + "/bin"));
+            c.choose("general (ALT2).bat");
+            c.refresh();
+            QVERIFY(c.stage().isEmpty());
+            QCOMPARE(c.strategy(), "general.bat");
+            p.restart();
+            p.restart();
+            p.toggle();
+            QCOMPARE(p.status(), "Restarting");
+            QTRY_VERIFY(p.running());
+            QCOMPARE(fake.starts.load(), 2);
+            QCOMPARE(fake.stops.load(), 1);
+            fake.external = Run::State::Service;
+            p.toggle();
+            p.toggle();
+            QCOMPARE(p.status(), "Stopping");
+            QTRY_COMPARE(p.status(), "Service");
+            QCOMPARE(fake.stops.load(), 2);
+            QVERIFY(!p.canToggle());
+            fake.external = Run::State::Off;
+            p.checkStatus();
+            QTRY_VERIFY(p.canToggle());
+            p.toggle();
+            QTRY_VERIFY(p.running());
+        }
+        QCOMPARE(fake.stops.load(), 3);
+    }
+
+    void externalInstance()
+    {
+        Connection c;
+        FakeProcess fake;
+        ProcessController p(c, fake);
+        prepare(c, p);
+        fake.external = Run::State::External;
+        p.checkStatus();
+        QTRY_COMPARE(p.status(), "External");
+        p.toggle();
+        p.restart();
+        QCOMPARE(fake.attempts.load(), 0);
+        fake.external = Run::State::Unavailable;
+        p.checkStatus();
+        QTRY_COMPARE(p.status(), "Unavailable");
+        QVERIFY(!p.canToggle());
+        fake.external = Run::State::Off;
+        p.checkStatus();
+        QTRY_VERIFY(p.canToggle());
+        p.toggle();
+        fake.external = Run::State::Service; // Service appeared during file validation.
+        QTRY_COMPARE(p.status(), "Service");
+        QCOMPARE(fake.starts.load(), 0);
+        QCOMPARE(fake.stops.load(), 0);
+    }
+
+    void processErrors()
+    {
+        Connection c;
+        FakeProcess fake;
+        ProcessController p(c, fake);
+        prepare(c, p);
+        fake.launchResult = Run::State::Denied;
+        p.toggle();
+        QTRY_COMPARE(p.status(), "Denied");
+        QVERIFY(!p.locked());
+        fake.launchResult = Run::State::EarlyExit;
+        p.toggle();
+        QTRY_COMPARE(p.status(), "EarlyExit");
+        fake.launchResult = Run::State::Timeout;
+        p.toggle();
+        QTRY_COMPARE(p.status(), "Timeout");
+        fake.launchResult = Run::State::Running;
+        p.toggle();
+        QTRY_VERIFY(p.running());
+        fake.exited = true;
+        QTRY_COMPARE(p.status(), "UnexpectedExit");
+        fake.exited = false;
+        p.toggle();
+        QTRY_VERIFY(p.running());
+        fake.stopResult = Run::State::StopFailed;
+        p.restart();
+        QTRY_COMPARE(p.status(), "StopFailed");
+        QCOMPARE(fake.starts.load(), 2);
+    }
+
+    void validateBeforeStart()
+    {
+        Connection c;
+        FakeProcess fake;
+        ProcessController p(c, fake);
+        prepare(c, p);
+        writeFile(folder + "/general.bat", "replacement");
+        p.toggle();
+        QTRY_VERIFY(!p.locked());
+        QCOMPARE(c.message(), "changed");
+        QVERIFY(!p.canToggle());
+        QCOMPARE(fake.attempts.load(), 0);
+        c.choose("general.bat");
+        QTRY_VERIFY(p.canToggle());
+        p.toggle();
+        QTRY_VERIFY(p.running());
+        QVERIFY(QFile::remove(folder + "/bin/winws2.exe"));
+        p.restart();
+        QTRY_VERIFY(!p.locked());
+        QCOMPARE(c.message(), "missing");
+        QCOMPARE(fake.starts.load(), 1);
+        Run::Target target{folder, "general (ALT).bat", "bin/winws2.exe"};
+        QVERIFY(target.valid());
+        for (const auto *name : {"general%PATH%.bat", "general&other.bat", "../general.bat", "service.bat"}) {
+            target.strategy = name;
+            QVERIFY(!target.valid());
+        }
+    }
+
     void ui()
     {
         QFETCH(int, theme);
@@ -217,8 +390,11 @@ private slots:
             writeFile(folder + QString("/general (ALT%1).bat").arg(i), "test");
 
         Connection connection;
+        FakeProcess fake;
+        ProcessController process(connection, fake);
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"platform", QVariant::fromValue(this)}, {"chrome", QVariant::fromValue(this)},
+                                     {"process", QVariant::fromValue(&process)},
                                      {"connection", QVariant::fromValue(&connection)}});
         engine.loadFromModule("ZapretGui", "Main");
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
@@ -249,13 +425,44 @@ private slots:
         QTRY_VERIFY(popup->property("opened").toBool());
         auto *menu = popup->property("contentItem").value<QQuickItem *>();
         QVERIFY(menu);
-        QVERIFY(menu->mapToScene({0, 0}).y() > button->mapToScene({0, button->height()}).y());
+        QVERIFY(menu->mapToScene({0, 0}).y() > 0);
+        QVERIFY(menu->mapToScene({0, menu->height()}).y() < button->mapToScene({0, 0}).y());
         for (int i = 0; i < 15; ++i)
             QTest::keyClick(window, Qt::Key_Down);
         capture("menu");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(connection.strategy(), connection.strategies().at(15));
         capture("ready");
+        auto *power = window->findChild<QQuickItem *>("power");
+        auto *restart = window->findChild<QQuickItem *>("restart");
+        QVERIFY(power && restart);
+        QTRY_VERIFY(power->isEnabled());
+        power->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(process.running());
+        QVERIFY(restart->isVisible());
+        QVERIFY(!button->isEnabled());
+        capture("running");
+        restart->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(fake.starts.load(), 2);
+        QTRY_VERIFY(process.running());
+        QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+        power->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(process.status(), "Off");
+        const auto center = power->mapToScene({power->width() / 2, power->height() / 2}).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        QCOMPARE(process.status(), "Off");
+        QCOMPARE(fake.starts.load(), 2);
+        fake.external = Run::State::External;
+        process.checkStatus();
+        QTRY_COMPARE(process.status(), "External");
+        QVERIFY(!power->isEnabled());
+        capture("external");
+        fake.external = Run::State::Off;
+        process.checkStatus();
+        QTRY_VERIFY(power->isEnabled());
         connection.check(QUrl::fromLocalFile(folder + "/bin"));
         QTRY_VERIFY(connection.stage().isEmpty());
         QCOMPARE(connection.message(), "missing");

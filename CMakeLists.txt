@@ -23,14 +23,17 @@ add_library(distribution STATIC
     src/zapret/Inspection.cpp
     src/updates/Release.cpp
     src/core/Connection.cpp
+    src/core/ProcessController.cpp
 )
 target_include_directories(distribution PUBLIC src)
 target_link_libraries(distribution PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Concurrent miniz)
 
-qt_add_executable(ZapretGUI WIN32 src/main.cpp src/WindowChrome.cpp src/WindowChrome.h)
-target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32)
+qt_add_executable(ZapretGUI WIN32 src/main.cpp src/WindowChrome.cpp src/WindowChrome.h
+    src/platform/WindowsProcess.cpp)
+target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32 advapi32)
 target_compile_definitions(ZapretGUI PRIVATE APP_VERSION="${PROJECT_VERSION}")
 if(MSVC)
+    target_link_options(ZapretGUI PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
     target_compile_options(ZapretGUI PRIVATE /utf-8 /W3)
     target_compile_options(distribution PRIVATE /utf-8 /W3)
 endif()

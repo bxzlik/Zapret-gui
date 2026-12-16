@@ -31,6 +31,10 @@ public:
     QString message() const { return m_message; }
     QString detail() const { return m_detail; }
     int progress() const { return m_progress; }
+    QString executable() const { return m_active.executable; }
+
+    void verifyForRun();
+    void releaseRun() { m_locked = false; }
 
     Q_INVOKABLE void check(const QUrl &url);
     Q_INVOKABLE void refresh();
@@ -40,6 +44,7 @@ public:
 
 signals:
     void changed();
+    void verifiedForRun(bool valid);
 
 private:
     void scan(const QString &path, const QString &choice = {});
@@ -62,5 +67,6 @@ private:
     QString m_message;
     QString m_detail;
     bool m_rechecking = false;
+    bool m_locked = false;
     int m_progress = 0;
 };

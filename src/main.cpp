@@ -1,5 +1,6 @@
 #include "WindowChrome.h"
 #include "core/Connection.h"
+#include "platform/WindowsProcess.h"
 
 #include <QClipboard>
 #include <QFontDatabase>
@@ -48,10 +49,13 @@ int main(int argc, char *argv[])
 
     Platform platform;
     Connection connection;
+    WindowsProcess backend;
+    ProcessController process(connection, backend);
     WindowChrome chrome;
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"platform", QVariant::fromValue(&platform)},
                                  {"connection", QVariant::fromValue(&connection)},
+                                 {"process", QVariant::fromValue(&process)},
                                  {"chrome", QVariant::fromValue(&chrome)}});
     engine.loadFromModule("ZapretGui", "Main");
     auto *window = qobject_cast<QWindow *>(engine.rootObjects().value(0));

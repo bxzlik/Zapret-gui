@@ -11,7 +11,35 @@ QtObject {
     readonly property string theme: ru ? "Тема" : "Theme"
     readonly property string disconnected: ru ? "Не подключено" : "Disconnected"
     readonly property string choose: ru ? "Выбрать папку" : "Choose folder"
-    readonly property string connected: ru ? "Сборка подключена" : "Release connected"
+    readonly property string start: ru ? "Запустить Zapret" : "Start Zapret"
+    readonly property string stop: ru ? "Остановить Zapret" : "Stop Zapret"
+    readonly property string restart: ru ? "Перезапустить" : "Restart"
+    readonly property var states: ({
+        Detecting: ru ? "Проверяем состояние…" : "Checking status…",
+        Off: ru ? "Выключен" : "Off",
+        Starting: ru ? "Запускаем…" : "Starting…",
+        Running: ru ? "Работает" : "Running",
+        Stopping: ru ? "Останавливаем…" : "Stopping…",
+        Restarting: ru ? "Перезапускаем…" : "Restarting…",
+        External: ru ? "Запущен отдельно" : "Running externally",
+        Service: ru ? "Запущена служба Zapret" : "Zapret service active",
+        Unavailable: ru ? "Состояние недоступно" : "Status unavailable",
+        Denied: ru ? "Нет прав для запуска" : "Access denied",
+        InvalidPath: ru ? "Неподдерживаемый путь" : "Unsupported path",
+        LaunchFailed: ru ? "Не удалось запустить" : "Launch failed",
+        EarlyExit: ru ? "Сбой при запуске" : "Failed during startup",
+        Timeout: ru ? "Время запуска истекло" : "Startup timed out",
+        UnexpectedExit: ru ? "Процесс завершился" : "Process exited unexpectedly",
+        StopFailed: ru ? "Остановка не подтверждена" : "Stop not confirmed"
+    })
+    readonly property var runHints: ({
+        External: ru ? "Остановите другой экземпляр, чтобы запустить выбранную стратегию." : "Stop the other instance to start this strategy.",
+        Service: ru ? "Ручной запуск будет доступен после остановки службы." : "Manual start is available once the service stops.",
+        Unavailable: ru ? "Не удалось проверить службу или процессы. Проверка повторится автоматически." : "Could not check the service or processes. Retrying automatically.",
+        InvalidPath: ru ? "Выберите локальную папку и BAT без спецсимволов." : "Choose a local folder and a BAT name without special characters.",
+        EarlyExit: ru ? "Проверьте сборку или выберите другую стратегию." : "Check the release or try a different strategy.",
+        Timeout: ru ? "За 30 секунд процесс Zapret не появился." : "No Zapret process appeared within 30 seconds."
+    })
     readonly property string folder: ru ? "Папка Zapret" : "Zapret folder"
     readonly property string releases: ru ? "Релизы на GitHub" : "GitHub releases"
     readonly property string setup: ru ? "Подключите Zapret" : "Connect Zapret"

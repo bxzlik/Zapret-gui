@@ -46,12 +46,14 @@ Inspection inspectFolder(const QString &path, const std::atomic_bool &cancelled)
                          "bin/cygwin1.dll", "lists/list-general.txt", "lists/list-exclude.txt",
                          "lists/ipset-all.txt"};
     if (regular(QFileInfo(root, "bin/winws2.exe"))) {
-        required << "bin/winws2.exe" << "lua/zapret-lib.lua" << "lua/zapret-antidpi.lua";
+        result.executable = "bin/winws2.exe";
+        required << result.executable << "lua/zapret-lib.lua" << "lua/zapret-antidpi.lua";
         const QFileInfo lua(root, "lua");
         if (lua.isSymLink() || lua.isJunction())
             missing << "lua";
     } else if (regular(QFileInfo(root, "bin/winws.exe"))) {
-        required << "bin/winws.exe";
+        result.executable = "bin/winws.exe";
+        required << result.executable;
     } else {
         missing << "bin/winws2.exe / winws.exe";
     }

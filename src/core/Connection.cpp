@@ -39,20 +39,27 @@ void Connection::begin(const QString &stage)
 
 void Connection::check(const QUrl &url)
 {
-    if (m_stage.isEmpty())
+    if (!m_locked && m_stage.isEmpty())
         scan(url.toLocalFile());
 }
 
 void Connection::refresh()
 {
-    if (m_stage.isEmpty() && !m_folder.isEmpty())
+    if (!m_locked && m_stage.isEmpty() && !m_folder.isEmpty())
         scan(m_folder);
 }
 
 void Connection::choose(const QString &name)
 {
-    if (m_stage.isEmpty() && m_active.strategies.contains(name))
+    if (!m_locked && m_stage.isEmpty() && m_active.strategies.contains(name))
         scan(m_folder, name);
+}
+
+void Connection::verifyForRun()
+{
+    Q_ASSERT(m_stage.isEmpty() && !m_strategy.isEmpty());
+    m_locked = true;
+    scan(m_folder, m_strategy);
 }
 
 void Connection::scan(const QString &path, const QString &choice)
@@ -80,7 +87,8 @@ void Connection::finish(Inspection result)
             m_strategy.clear();
         }
     } else {
-        const bool same = m_rechecking && result.fingerprint == m_settings.value("fingerprint").toString();
+        const auto expected = m_locked ? m_active.fingerprint : m_settings.value("fingerprint").toString();
+        const bool same = m_rechecking && result.fingerprint == expected;
         const auto candidate = m_choice.isEmpty() ? m_settings.value("strategy").toString() : m_choice;
         m_strategy = same && result.strategies.contains(candidate) ? candidate : QString();
         if (m_rechecking && !candidate.isEmpty() && m_strategy.isEmpty())
@@ -100,7 +108,10 @@ void Connection::finish(Inspection result)
     }
     m_rechecking = false;
     m_choice.clear();
+    const bool verifying = m_locked;
     emit changed();
+    if (verifying)
+        emit verifiedForRun(!*m_cancelled && !m_strategy.isEmpty());
 }
 
 void Connection::cancel()
@@ -114,7 +125,7 @@ void Connection::cancel()
 
 void Connection::download()
 {
-    if (!m_stage.isEmpty())
+    if (m_locked || !m_stage.isEmpty())
         return;
     begin("query");
     request(QUrl("https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest"), true);
