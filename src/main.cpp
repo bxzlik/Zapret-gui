@@ -1,5 +1,6 @@
 #include "WindowChrome.h"
 #include "core/Connection.h"
+#include "core/ListEditor.h"
 #include "platform/WindowsProcess.h"
 
 #include <QClipboard>
@@ -49,11 +50,13 @@ int main(int argc, char *argv[])
 
     Platform platform;
     Connection connection;
+    ListEditor lists;
     WindowsProcess backend;
     ProcessController process(connection, backend);
     WindowChrome chrome;
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"platform", QVariant::fromValue(&platform)},
+                                 {"lists", QVariant::fromValue(&lists)},
                                  {"connection", QVariant::fromValue(&connection)},
                                  {"process", QVariant::fromValue(&process)},
                                  {"chrome", QVariant::fromValue(&chrome)}});

@@ -1,4 +1,5 @@
 #include "core/Connection.h"
+#include "core/ListEditor.h"
 #include "core/ProcessController.h"
 
 #include <QCryptographicHash>
@@ -10,6 +11,7 @@
 #include <QStyleHints>
 #include <QTest>
 #include <QThread>
+#include <filesystem>
 #include <miniz.h>
 
 static const QStringList files{
@@ -128,6 +130,8 @@ private slots:
     {
         QSettings().clear();
         folder = temp.filePath(QTest::currentTestFunction());
+        if (QTest::currentDataTag())
+            folder += "-" + QString::fromUtf8(QTest::currentDataTag());
         for (const auto &name : files)
             writeFile(folder + "/" + name, sample(name));
     }
@@ -234,6 +238,161 @@ private slots:
         link[header + 41] = char(0xa0); // Unix symlink in the central directory.
         QCOMPARE(releaseFor(link).unpack(link, base, stop).error, "unsafe");
         QVERIFY(QDir(base).isEmpty());
+    }
+
+    void listValidation()
+    {
+        ListDocument doc;
+        const QByteArray original = QByteArray::fromHex("efbbbf") +
+            "# комментарий\r\n^example.org\n\r\nExample.ORG # note\r\nlegacy";
+        QCOMPARE(doc.parse(original, false), "");
+        QCOMPARE(doc.issues, 1);
+        QCOMPARE(doc.append("valid.org\nEXAMPLE.org.", false), "duplicate");
+        QCOMPARE(doc.errorLine, 2);
+        QCOMPARE(doc.append("https://example.net", false), "domain");
+        QCOMPARE(doc.append("192.0.2.1", false), "domain");
+        QCOMPARE(doc.append("test.org\nTEST.ORG", false), "duplicate");
+        QCOMPARE(doc.bytes, original);
+        doc.remove(4, false);
+        QCOMPARE(doc.append("other.example\n# конец", false), "");
+        QCOMPARE(doc.bytes, original.chopped(6) + "other.example\r\n# конец\r\n");
+        QCOMPARE(doc.parse("\xff\xfe", false), "encoding");
+        QCOMPARE(doc.parse("192.0.2.1\n2001:db8::1\n", true), "");
+        QCOMPARE(doc.append("192.0.2.1/32", true), "duplicate");
+        QCOMPARE(doc.append("2001:0db8::1/128", true), "duplicate");
+        QCOMPARE(doc.append("192.0.2.3/24\n192.0.2.0/24", true), "duplicate");
+        for (const auto *invalid : {"1", "1.2.3", "300.2.3.4", "1.2.3.4/33", "::1/129", "host.test"})
+            QCOMPARE(doc.append(invalid, true), "ip");
+        QCOMPARE(doc.append("::/0\n203.0.113.113/32", true), "");
+    }
+
+    void listFiles()
+    {
+        const auto path = folder + "/lists/list-general-user.txt";
+        const auto backup = path + ".zapretgui.bak";
+        const QByteArray first = "# first\r\nabc.example\r\n";
+        const QByteArray second = "def.example\n";
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::save(path, {}, first), "");
+        QVERIFY(!QFile::exists(backup));
+        QCOMPARE(ListFiles::save(path, {}, second), "conflict");
+        QCOMPARE(ListFiles::save(path, first, second), "");
+        QCOMPARE(ListFiles::read(backup, data), "");
+        QCOMPARE(data.value_or(""), first);
+        QCOMPARE(ListFiles::save(path, first, "changed"), "conflict");
+        QCOMPARE(ListFiles::read(path, data), "");
+        QCOMPARE(data.value_or(""), second);
+        QCOMPARE(ListFiles::save(path, second, first), "");
+        QCOMPARE(ListFiles::read(backup, data), "");
+        QCOMPARE(data.value_or(""), second);
+        QCOMPARE(ListFiles::exportNew(path, "overwrite"), "exportFailed");
+        QCOMPARE(ListFiles::exportNew(path + ":stream.txt", first), "unsafe");
+        QCOMPARE(ListFiles::exportNew(folder + "/../escape.txt", first), "unsafe");
+        QCOMPARE(ListFiles::exportNew(folder + "/test.bat", first), "unsafe");
+        const QString alias = folder + "/alias.txt";
+        std::error_code error;
+        std::filesystem::create_hard_link(path.toStdWString(), alias.toStdWString(), error);
+        QVERIFY(!error);
+        QCOMPARE(ListFiles::read(alias, data), "unsafe");
+        QCOMPARE(ListFiles::save(path, first, second), "unsafe");
+        QVERIFY(QFile::remove(alias));
+        QFile locked(path);
+        QVERIFY(locked.open(QIODevice::ReadOnly));
+        QCOMPARE(ListFiles::save(path, first, second), "write");
+        locked.close();
+        QCOMPARE(ListFiles::read(backup, data), "");
+        QCOMPARE(data.value_or(""), second);
+        QVERIFY(QFile::remove(backup));
+        QVERIFY(QDir().mkdir(backup));
+        QCOMPARE(ListFiles::save(path, first, second), "backup");
+        QCOMPARE(ListFiles::read(path, data), "");
+        QCOMPARE(data.value_or(""), first);
+        QVERIFY(QDir(folder + "/lists").entryList({"*.tmp"}, QDir::Files).isEmpty());
+    }
+
+    void listEditor()
+    {
+        ListEditor editor;
+        const auto path = folder + "/lists/list-general-user.txt";
+        const auto input = folder + "/input.txt";
+        const auto output = folder + "/output.txt";
+        editor.open(folder, 0);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY(editor.ready() && editor.missing());
+        QVERIFY(!QFile::exists(path));
+        editor.add("one.example\nTwo.example");
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.rowCount(), 2);
+        QVERIFY(editor.canSave());
+        editor.save();
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.message(), "saved");
+        QVERIFY(!editor.dirty());
+        editor.search("TWO");
+        QCOMPARE(editor.rowCount(), 1);
+        editor.removeRowAt(0);
+        QTRY_VERIFY(!editor.busy());
+        editor.search("");
+        QCOMPARE(editor.data(editor.index(0), Qt::DisplayRole).toString(), "one.example");
+        writeFile(input, "bad\nthree.example");
+        editor.importFile(QUrl::fromLocalFile(input));
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.message(), "domain");
+        QCOMPARE(editor.rowCount(), 1);
+        writeFile(input, "# comment\nthree.example");
+        editor.importFile(QUrl::fromLocalFile(input));
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.rowCount(), 3);
+        editor.save();
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.message(), "saved");
+        editor.restore();
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.message(), "restored");
+        QVERIFY(editor.dirty());
+        QCOMPARE(editor.rowCount(), 2);
+        editor.save();
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.message(), "saved");
+        editor.removeRowAt(0);
+        QTRY_VERIFY(!editor.busy());
+        editor.removeRowAt(0);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY(!editor.canSave());
+        editor.add("new.example");
+        QTRY_VERIFY(!editor.busy());
+        writeFile(path, "outside.example\r\n");
+        QTRY_VERIFY(editor.conflict());
+        QVERIFY(!editor.canSave());
+        editor.exportFile(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.message(), "exported");
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(output, data), "");
+        QCOMPARE(data.value_or(""), "new.example\r\n");
+        editor.open(folder, 0);
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.data(editor.index(0), Qt::DisplayRole).toString(), "outside.example");
+        QVERIFY(!editor.dirty() && !editor.conflict());
+        editor.close();
+        QVERIFY(!editor.ready());
+        for (int i = 1; i < ListDocument::names.size(); ++i) {
+            editor.open(folder, i);
+            QTRY_VERIFY(!editor.busy());
+            QVERIFY(editor.ready());
+            QCOMPARE(editor.missing(), i < 3);
+            editor.add(i % 3 == 2 ? "2001:db8::1" : "test.example");
+            QTRY_VERIFY(!editor.busy());
+            QVERIFY(editor.canSave());
+            editor.save();
+            QTRY_VERIFY(!editor.busy());
+            QCOMPARE(editor.message(), "saved");
+        }
+        writeFile(path, "\xff\xfe");
+        editor.open(folder, 0);
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.message(), "encoding");
+        QVERIFY(!editor.ready() && !editor.canSave());
     }
 
     void ui_data()
@@ -392,8 +551,10 @@ private slots:
         Connection connection;
         FakeProcess fake;
         ProcessController process(connection, fake);
+        ListEditor lists;
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"platform", QVariant::fromValue(this)}, {"chrome", QVariant::fromValue(this)},
+                                     {"lists", QVariant::fromValue(&lists)},
                                      {"process", QVariant::fromValue(&process)},
                                      {"connection", QVariant::fromValue(&connection)}});
         engine.loadFromModule("ZapretGui", "Main");
@@ -443,6 +604,93 @@ private slots:
         QVERIFY(restart->isVisible());
         QVERIFY(!button->isEnabled());
         capture("running");
+        QTest::keyClick(window, Qt::Key_2, Qt::ControlModifier);
+        QTRY_VERIFY(window->findChild<QQuickItem *>("listInput"));
+        QTRY_VERIFY(!lists.busy());
+        QVERIFY(lists.ready());
+        QCOMPARE(lists.rowCount(), 0);
+        capture("emptyList");
+        auto *input = window->findChild<QQuickItem *>("listInput");
+        input->forceActiveFocus();
+        input->setProperty("text", "one.example\ntwo.example\n# comment\n^three.example");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!lists.busy());
+        QTRY_COMPARE(lists.rowCount(), 4);
+        QTRY_VERIFY(input->property("text").toString().isEmpty());
+        QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
+        auto *guard = window->findChild<QObject *>("discardChanges");
+        QVERIFY(guard);
+        QTRY_VERIFY(guard->property("opened").toBool());
+        QCOMPARE(window->property("page").toInt(), 1);
+        capture("guard");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!guard->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_COMPARE(lists.message(), "saved");
+        capture("lists");
+        QCOMPARE(fake.starts.load(), 1);
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        auto *search = window->findChild<QQuickItem *>("listSearch");
+        QVERIFY(search && search->hasActiveFocus());
+        search->setProperty("text", "two");
+        QCOMPARE(lists.rowCount(), 1);
+        input->setProperty("text", "bad");
+        input->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(lists.message(), "domain");
+        capture("invalid");
+        QVERIFY(!window->close());
+        QTRY_VERIFY(guard->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!guard->property("visible").toBool());
+        input->setProperty("text", "");
+        auto *selector = window->findChild<QQuickItem *>("listType");
+        QVERIFY(selector);
+        selector->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::qWait(220);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(lists.indexOfFile(), 2);
+        QTRY_VERIFY(!lists.busy());
+        input->setProperty("text", "2001:db8::/32\n192.0.2.0/24");
+        capture("multi");
+        input->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(lists.rowCount(), 2);
+        auto *rows = window->findChild<QQuickItem *>("listRows");
+        QVERIFY(rows);
+        rows->forceActiveFocus();
+        rows->setProperty("currentIndex", 0);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(lists.rowCount(), 1);
+        QCOMPARE(lists.data(lists.index(0), Qt::DisplayRole).toString(), "192.0.2.0/24");
+        QStringList addresses;
+        for (int i = 1; i <= 200; ++i)
+            addresses.append("198.51.100." + QString::number(i));
+        lists.add(addresses.join('\n'));
+        QTRY_COMPARE(lists.rowCount(), 201);
+        rows->forceActiveFocus();
+        rows->setProperty("currentIndex", 150);
+        QTRY_VERIFY(rows->property("contentY").toReal() > 4000);
+        const auto top = rows->property("contentY").toReal();
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(lists.rowCount(), 200);
+        QTest::qWait(100);
+        QCOMPARE(rows->property("currentIndex").toInt(), 150);
+        QVERIFY(qAbs(rows->property("contentY").toReal() - top) < 40);
+        QCOMPARE(lists.data(lists.index(150), Qt::DisplayRole).toString(), "198.51.100.151");
+        QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
+        QTRY_VERIFY(guard->property("opened").toBool());
+        auto *discard = window->findChild<QQuickItem *>("discardList");
+        QVERIFY(discard);
+        discard->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(window->property("page").toInt(), 0);
+        power = window->findChild<QQuickItem *>("power");
+        restart = window->findChild<QQuickItem *>("restart");
+        QVERIFY(power && restart);
         restart->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(fake.starts.load(), 2);

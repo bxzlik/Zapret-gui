@@ -8,7 +8,38 @@ Window {
     required property var platform
     required property var connection
     required property var process
+    required property var lists
     readonly property bool connected: connection.strategies.length > 0
+    readonly property bool editing: page === 1 && connected && connection.stage === ""
+                                    && (!process.locked || process.running)
+    property bool allowClose: false
+    property bool restartPending: false
+    function navigate(index) {
+        if (index === page) return
+        if (editing && content.item)
+            content.item.confirmLeave(() => window.page = index)
+        else
+            page = index
+    }
+    onClosing: event => {
+        if (!allowClose && editing && content.item && content.item.needsGuard) {
+            event.accepted = false
+            content.item.confirmLeave(() => {
+                window.allowClose = true
+                Qt.callLater(() => window.close())
+            })
+        }
+    }
+    Connections {
+        target: window.process
+        function onChanged() {
+            if (!window.process.running) window.restartPending = false
+        }
+    }
+    Connections {
+        target: window.lists
+        function onSaved() { window.restartPending = window.process.running }
+    }
     required property var chrome
     property int page: 0
     width: 900
@@ -26,7 +57,7 @@ Window {
         id: rail
         anchors { left: parent.left; top: bar.bottom; bottom: parent.bottom; leftMargin: Ui.gap; bottomMargin: Ui.gap }
         current: window.page
-        onNavigate: index => window.page = index
+        onNavigate: index => window.navigate(index)
     }
     Rectangle {
         anchors { left: rail.right; top: bar.bottom; right: parent.right; bottom: parent.bottom
@@ -61,11 +92,20 @@ Window {
                     font.pixelSize: 14
                 }
             }
+            Segmented {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: window.editing
+                options: Strings.listGroups
+                current: window.lists.indexOfFile < 3 ? 0 : 1
+                enabled: !window.lists.busy
+                onChosen: index => content.item.chooseFile(3 * index + window.lists.indexOfFile % 3)
+            }
         }
         Loader {
             id: content
             anchors { top: heading.bottom; bottom: parent.bottom; left: heading.left; right: heading.right }
-            sourceComponent: [home, empty, empty, diagnostics, settings][window.page]
+            sourceComponent: [home, window.editing ? editor : empty, empty, diagnostics, settings][window.page]
             onLoaded: enter.restart()
             NumberAnimation {
                 id: enter
@@ -84,6 +124,15 @@ Window {
             connection: window.connection
             process: window.process
             onBrowse: picker.open()
+        }
+    }
+    Component {
+        id: editor
+        Lists {
+            model: window.lists
+            folder: window.connection.folder
+            process: window.process
+            restartPending: window.restartPending
         }
     }
     Component {
@@ -108,7 +157,7 @@ Window {
         delegate: Shortcut {
             required property int index
             sequence: "Ctrl+" + (index + 1)
-            onActivated: window.page = index
+            onActivated: window.navigate(index)
         }
     }
 }

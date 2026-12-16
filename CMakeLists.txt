@@ -20,6 +20,9 @@ target_compile_definitions(miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_ZLIB_COMPATIBLE_
 configure_file(${miniz_SOURCE_DIR}/LICENSE miniz-LICENSE.txt COPYONLY)
 
 add_library(distribution STATIC
+    src/platform/ListFiles.cpp
+    src/zapret/ListDocument.cpp
+    src/core/ListEditor.cpp
     src/zapret/Inspection.cpp
     src/updates/Release.cpp
     src/core/Connection.cpp
@@ -54,6 +57,7 @@ set(qml_files
     qml/shell/TitleBar.qml
     qml/shell/Rail.qml
     qml/pages/Home.qml
+    qml/pages/Lists.qml
     qml/pages/SettingsPage.qml
     qml/pages/Diagnostics.qml
     qml/pages/Disconnected.qml

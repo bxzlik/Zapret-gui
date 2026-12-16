@@ -73,6 +73,51 @@ QtObject {
     })
     readonly property string goHome: ru ? "На главную" : "Go to Home"
     readonly property string listsTitle: ru ? "Списки не загружены" : "No lists loaded"
+    readonly property var listGroups: ru ? ["Пользовательские", "Основные"] : ["User", "Main"]
+    readonly property var listTypes: ru ? ["Домены", "Исключения", "Исключения IP", "Домены", "Исключения", "IP и подсети"]
+                                        : ["Domains", "Exclusions", "IP exclusions", "Domains", "Exclusions", "IP addresses"]
+    readonly property var listActions: ru ? ["Импорт из TXT", "Экспорт в TXT", "Восстановить копию", "Перечитать файл"]
+                                          : ["Import from TXT", "Export to TXT", "Restore backup", "Reload file"]
+    readonly property string more: ru ? "Ещё" : "More"
+    readonly property string search: ru ? "Поиск по списку" : "Search list"
+    readonly property string add: ru ? "Добавить" : "Add"
+    readonly property string save: ru ? "Сохранить" : "Save"
+    readonly property string remove: ru ? "Удалить строку" : "Remove line"
+    readonly property string newDomain: ru ? "Домены, по одному в строке" : "Domains, one per line"
+    readonly property string newIp: ru ? "IP или подсеть, по одному в строке" : "IP or subnet, one per line"
+    readonly property string noResults: ru ? "Ничего не найдено" : "No matches"
+    readonly property string noEntries: ru ? "Список пуст" : "Empty list"
+    readonly property string draft: ru ? "Не сохранено" : "Unsaved"
+    readonly property string discard: ru ? "Сбросить" : "Discard"
+    readonly property string discardPrompt: ru ? "Сбросить несохранённые изменения и введённый текст?"
+                                               : "Discard unsaved changes and input?"
+    readonly property string readAgain: ru ? "Перечитать" : "Reload"
+    readonly property string working: ru ? "Обработка…" : "Working…"
+    readonly property string line: ru ? "Строка " : "Line "
+    readonly property string problems: ru ? "Замечаний" : "Issues"
+    readonly property var listMessages: ({
+        domain: ru ? "Нужен домен без протокола и пути." : "Enter a domain without protocol or path.",
+        ip: ru ? "Проверьте IP-адрес или подсеть." : "Check the IP address or subnet.",
+        duplicate: ru ? "Такая запись уже есть." : "Duplicate entry.",
+        empty: ru ? "Добавьте хотя бы одну запись." : "Add at least one entry.",
+        limit: ru ? "Лимит — 8 МБ, 250 000 строк, 8 КБ на строку." : "Limit of 8 MB, 250,000 lines and 8 KB per line.",
+        encoding: ru ? "Нужен текст UTF-8 с переносами LF или CRLF." : "Use UTF-8 text with LF or CRLF line breaks.",
+        read: ru ? "Не удалось прочитать файл. Проверьте доступ." : "Cannot read file. Check access.",
+        write: ru ? "Не удалось сохранить файл. Проверьте место и права." : "Save failed. Check disk space and permissions.",
+        unsafe: ru ? "Выберите локальный файл без ссылок." : "Choose a local file without links.",
+        backup: ru ? "Не удалось создать копию. Список не изменён." : "Backup failed. List unchanged.",
+        noBackup: ru ? "Резервная копия ещё не создана." : "No backup yet.",
+        conflict: ru ? "Файл изменён извне. Экспортируйте правки или перечитайте файл." : "File changed on disk. Export your edits or reload.",
+        saved: ru ? "Сохранено" : "Saved",
+        restored: ru ? "Копия открыта. Для применения нажмите «Сохранить»." : "Backup loaded. Save to apply.",
+        imported: ru ? "Строки добавлены. Сохраните изменения." : "Lines added. Save to apply.",
+        exported: ru ? "Список экспортирован." : "List exported.",
+        exportFailed: ru ? "Экспорт не удался. Укажите новое имя TXT и проверьте доступ." : "Export failed. Choose a new TXT name and check access.",
+        missing: ru ? "Файл будет создан при сохранении." : "File will be created on save.",
+        main: ru ? "Обновление сборки может заменить этот список." : "An update may replace this list.",
+        restart: ru ? "Перезапустите Zapret, чтобы применить изменения." : "Restart Zapret to apply changes.",
+        external: ru ? "Для применения перезапустите Zapret вручную." : "Restart Zapret manually to apply changes."
+    })
     readonly property string listsHint: ru ? "Здесь появятся домены, IP-адреса и исключения из папки Zapret." : "Domains, IP addresses and exclusions from your Zapret folder will appear here."
     readonly property string controlsTitle: ru ? "Управление недоступно" : "Controls unavailable"
     readonly property string controlsHint: ru ? "Настройки фильтров и службы зависят от версии подключённой сборки." : "Filter and service settings depend on the connected release."
