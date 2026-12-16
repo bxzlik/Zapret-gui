@@ -1,0 +1,42 @@
+# Local agent instructions and project notes
+/AGENTS.md
+/CLAUDE.md
+/.agents/
+/.codex/
+/.claude/
+
+# Qt, CMake and IDE output
+/build/
+/out/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/CMakeUserPresets.json
+/.qt/
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.user.*
+*.suo
+*.pdb
+*.obj
+*.qmlc
+
+# Local packages, downloaded distributions and user data
+/dist/
+/downloads/
+/zapret/
+/backups/
+/local/
+/zapret-discord-youtube*/
+zapret-discord-youtube*.zip
+zapret-discord-youtube*.rar
+*.log
+*.dmp
+.env
+.env.*
+!.env.example
+*.pfx
+*.key
+*.p12

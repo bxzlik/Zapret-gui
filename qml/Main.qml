@@ -1,0 +1,97 @@
+import QtQuick
+import QtQuick.Window
+import QtQuick.Dialogs
+import ZapretGui
+
+Window {
+    id: window
+    required property var platform
+    required property var chrome
+    property int page: 0
+    width: 900
+    height: 600
+    minimumWidth: 690
+    minimumHeight: 500
+    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint
+    color: Ui.background
+    title: "Zapret GUI"
+    // The Windows frame is configured in main.cpp before the first show.
+    visible: false
+
+    TitleBar { id: bar; width: parent.width; host: window; chrome: window.chrome }
+    Rail {
+        id: rail
+        anchors { left: parent.left; top: bar.bottom; bottom: parent.bottom; leftMargin: Ui.gap; bottomMargin: Ui.gap }
+        current: window.page
+        onNavigate: index => window.page = index
+    }
+    Rectangle {
+        anchors { left: rail.right; top: bar.bottom; right: parent.right; bottom: parent.bottom
+                  leftMargin: Ui.gap; rightMargin: Ui.gap; bottomMargin: Ui.gap }
+        color: Ui.panel
+        radius: Ui.radius
+        Item {
+            id: heading
+            x: Ui.padding
+            width: parent.width - 2 * x
+            height: 76
+            Text {
+                objectName: "pageTitle"
+                anchors.verticalCenter: parent.verticalCenter
+                text: Strings.pages[window.page]
+                color: Ui.text
+                font.pixelSize: 23
+                font.bold: true
+            }
+            Row {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 9
+                visible: window.page === 0
+                Rectangle { anchors.verticalCenter: parent.verticalCenter; color: Ui.subtle; width: 7; height: 7; radius: 4 }
+                Text { text: Strings.disconnected; color: Ui.muted; font.pixelSize: 14 }
+            }
+        }
+        Loader {
+            id: content
+            anchors { top: heading.bottom; bottom: parent.bottom; left: heading.left; right: heading.right }
+            sourceComponent: [home, empty, empty, diagnostics, settings][window.page]
+            onLoaded: enter.restart()
+            NumberAnimation {
+                id: enter
+                target: content
+                property: "opacity"
+                from: 0.4
+                to: 1
+                duration: 150
+                easing.type: Easing.OutQuad
+            }
+        }
+    }
+    Component {
+        id: home
+        Home {
+            path: window.platform.localPath(Ui.preferences.folder)
+            onBrowse: picker.open()
+        }
+    }
+    Component {
+        id: empty
+        Disconnected { page: window.page; onGoHome: window.page = 0 }
+    }
+    Component { id: diagnostics; Diagnostics { platform: window.platform } }
+    Component { id: settings; SettingsPage {} }
+    FolderDialog {
+        id: picker
+        title: Strings.folder
+        onAccepted: Ui.preferences.folder = selectedFolder
+    }
+    Instantiator {
+        model: 5
+        delegate: Shortcut {
+            required property int index
+            sequence: "Ctrl+" + (index + 1)
+            onActivated: window.page = index
+        }
+    }
+}
