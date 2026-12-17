@@ -11,27 +11,35 @@
 #include <QSet>
 #include <miniz.h>
 
-Release Release::parse(const QByteArray &json)
+Release Release::parse(const QByteArray &json, const QString &kind)
 {
     const auto root = QJsonDocument::fromJson(json).object();
     const QString tag = root["tag_name"].toString();
     Release result;
     result.error = "release";
     result.version = tag.startsWith('v') ? tag.mid(1) : tag;
-    if (!releaseVersion(result.version) || root["draft"].toBool())
+    if (!releaseVersion(result.version) || root["draft"].toBool() || root["prerelease"].toBool())
         return result;
-    const auto prefix = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/" + tag + "/";
+    result.notes = root["body"].toString().left(32768);
+    const bool gui = !kind.isEmpty();
+    const QString repo = gui ? "bxzlik/Zapret-gui" : "Flowseal/zapret-discord-youtube";
+    const auto prefix = "https://github.com/" + repo + "/releases/download/" + tag + "/";
+    if (gui && kind != "exe" && kind != "msi" && kind != "portable")
+        return result;
     for (const auto &entry : root["assets"].toArray()) {
         const auto asset = entry.toObject();
         const auto name = asset["name"].toString();
-        if (name != "zapret-discord-youtube-" + tag + ".zip"
+        if (gui) {
+            if (name != "ZapretGUI-" + result.version + (kind == "portable" ? "-portable.zip" : "." + kind))
+                continue;
+        } else if (name != "zapret-discord-youtube-" + tag + ".zip"
             && name != "zapret-discord-youtube-" + result.version + ".zip")
             continue;
         const auto url = prefix + name;
         if (asset["browser_download_url"].toString() != url)
             continue;
         result.size = asset["size"].toInteger();
-        if (result.size <= 0 || result.size > maxSize) {
+        if (result.size <= 0 || result.size > (gui ? maxGuiSize : maxSize)) {
             result.error = "limit";
             return result;
         }
@@ -52,7 +60,7 @@ static bool safeName(const QString &part)
 {
     static const QRegularExpression device(
         R"(^(con|prn|aux|nul|com[0-9]|lpt[0-9]) *(?:\.|$))", QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression allowed(R"(^[A-Za-z0-9 _().+-]+\z)");
+    static const QRegularExpression allowed(R"(^[A-Za-z0-9 _().+@-]+\z)");
     return allowed.match(part).hasMatch() && !part.endsWith('.') && !part.endsWith(' ')
         && !device.match(part).hasMatch();
 }
@@ -123,75 +131,87 @@ QByteArray Release::verifiedDriver(const QByteArray &data) const
     return manager ? hash : QByteArray();
 }
 
-Inspection Release::unpack(const QByteArray &data, const QString &base, const std::atomic_bool &cancelled) const
+bool Release::verified(const QByteArray &bytes) const
 {
-    if (cancelled)
-        return Inspection::failure("cancelled");
-    if (data.size() != size || QCryptographicHash::hash(data, QCryptographicHash::Sha256) != digest)
-        return Inspection::failure("hash");
+    return error.isEmpty() && size > 0 && size <= maxGuiSize && bytes.size() == size
+        && QCryptographicHash::hash(bytes, QCryptographicHash::Sha256) == digest;
+}
 
+QString Release::extract(const QByteArray &data, const QString &folder, const std::atomic_bool &cancelled,
+                         bool portable) const
+{
+    if (!verified(data))
+        return "hash";
     mz_zip_archive zip{};
     if (!mz_zip_reader_init_mem(&zip, data.constData(), data.size(), 0))
-        return Inspection::failure("archive");
+        return QString("archive");
     const auto end = qScopeGuard([&] { mz_zip_reader_end(&zip); });
     const auto count = mz_zip_reader_get_num_files(&zip);
-    if (!count || count > 2048)
-        return Inspection::failure("limit");
-    if (base.isEmpty() || !QDir().mkpath(base))
-        return Inspection::failure("write");
-    auto staging = std::make_shared<QTemporaryDir>(base + "/Flowseal-XXXXXX");
-    if (!staging->isValid())
-        return Inspection::failure("write");
-
+    if (!count || count > (portable ? 8192u : 2048u))
+        return QString("limit");
     QSet<QString> paths;
-    mz_uint64 budget = 128 * 1024 * 1024;
+    mz_uint64 budget = (portable ? 640 : 128) * 1024 * 1024;
     for (mz_uint i = 0; i < count; ++i) {
         if (cancelled)
-            return Inspection::failure("cancelled");
+            return QString("cancelled");
         mz_zip_archive_file_stat stat{};
         if (!mz_zip_reader_file_stat(&zip, i, &stat) || stat.m_is_encrypted || !stat.m_is_supported)
-            return Inspection::failure("archive");
+            return QString("archive");
         const auto type = (stat.m_external_attr >> 16) & 0170000;
         if ((type && type != (stat.m_is_directory ? 0040000 : 0100000)) || (stat.m_external_attr & 0x400))
-            return Inspection::failure("unsafe");
+            return QString("unsafe");
         const QByteArray raw(stat.m_filename);
         if (raw.size() > 200 || mz_zip_reader_get_filename(&zip, i, nullptr, 0) != raw.size() + 1)
-            return Inspection::failure("unsafe");
+            return QString("unsafe");
         auto name = QString::fromLatin1(raw).replace('\\', '/');
         if (stat.m_is_directory && name.endsWith('/'))
             name.chop(1);
         const auto parts = name.split('/');
         if (parts.size() > 12 || paths.contains(name.toLower())
             || !std::all_of(parts.begin(), parts.end(), safeName))
-            return Inspection::failure("unsafe");
+            return QString("unsafe");
         paths.insert(name.toLower());
-        if (stat.m_uncomp_size > budget)
-            return Inspection::failure("limit");
+        if (stat.m_uncomp_size > budget || (portable && stat.m_uncomp_size > 128 * 1024 * 1024))
+            return QString("limit");
         budget -= stat.m_uncomp_size;
 
         // Only create plain directories and new files. Never restore links or attributes.
-        QDir parent(staging->path());
+        QDir parent(folder);
         for (int j = 0; j < parts.size() - (stat.m_is_directory ? 0 : 1); ++j) {
             const QString dir = parent.filePath(parts[j]);
             if (!QFileInfo::exists(dir) && !parent.mkdir(parts[j]))
-                return Inspection::failure("write");
+                return QString("write");
             const QFileInfo info(dir);
             if (!info.isDir() || info.isSymLink() || info.isJunction())
-                return Inspection::failure("unsafe");
+                return QString("unsafe");
             parent.setPath(dir);
         }
         if (stat.m_is_directory)
             continue;
         QFile file(parent.filePath(parts.last()));
         if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-            return Inspection::failure("write");
+            return QString("write");
         Output output{file, cancelled, stat.m_uncomp_size};
         if (!mz_zip_reader_extract_to_callback(&zip, i, writeChunk, &output, 0)
             || file.pos() != qint64(stat.m_uncomp_size))
-            return Inspection::failure(file.error() == QFile::NoError ? "archive" : "write");
+            return QString(file.error() == QFile::NoError ? "archive" : "write");
         if (!file.flush())
-            return Inspection::failure("write");
+            return QString("write");
     }
+    return {};
+}
+
+Inspection Release::unpack(const QByteArray &data, const QString &base, const std::atomic_bool &cancelled) const
+{
+    if (cancelled)
+        return Inspection::failure("cancelled");
+    if (base.isEmpty() || !QDir().mkpath(base))
+        return Inspection::failure("write");
+    auto staging = std::make_shared<QTemporaryDir>(base + "/Flowseal-XXXXXX");
+    if (!staging->isValid())
+        return Inspection::failure("write");
+    if (auto error = extract(data, staging->path(), cancelled); !error.isEmpty())
+        return Inspection::failure(error);
     QDir root(staging->path());
     const auto children = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     if (!root.exists("service.bat") && children.size() == 1)

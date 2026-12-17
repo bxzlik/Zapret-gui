@@ -35,6 +35,10 @@ add_library(distribution STATIC
     src/zapret/ListDocument.cpp
     src/core/ListEditor.cpp
     src/zapret/Inspection.cpp
+    src/updates/UpdateChannel.cpp
+    src/updates/Packages.cpp
+    src/updates/GuiInstall.cpp
+    src/updates/FlowMigration.cpp
     src/updates/Release.cpp
     src/updates/ReleaseDownload.cpp
     src/updates/DriverTrust.cpp
@@ -51,12 +55,15 @@ qt_add_executable(ZapretGUI WIN32 src/main.cpp src/WindowChrome.cpp src/WindowCh
     src/platform/WindowsDiagnostics.cpp
     src/platform/WindowsService.cpp
     src/platform/WindowsProcess.cpp)
-add_dependencies(ZapretGUI ZapretStartup)
+qt_add_executable(ZapretUpdate WIN32 src/platform/UpdateRunner.cpp)
+target_link_libraries(ZapretUpdate PRIVATE distribution user32)
+add_dependencies(ZapretGUI ZapretStartup ZapretUpdate)
 target_link_libraries(ZapretGUI PRIVATE distribution Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Svg dwmapi shell32 advapi32 ole32 uuid)
 target_compile_definitions(ZapretGUI PRIVATE APP_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_link_options(ZapretGUI PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
     target_compile_options(ZapretGUI PRIVATE /utf-8 /W3)
+    target_compile_options(ZapretUpdate PRIVATE /utf-8 /W3)
     target_compile_options(distribution PRIVATE /utf-8 /W3)
 endif()
 
@@ -76,6 +83,7 @@ set(qml_files
     qml/kit/SignalArt.qml
     qml/shell/TitleBar.qml
     qml/shell/Tray.qml
+    qml/shell/Updates.qml
     qml/shell/ServiceWarning.qml
     qml/shell/Rail.qml
     qml/pages/Home.qml

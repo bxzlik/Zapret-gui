@@ -17,6 +17,10 @@ Native.SystemTrayIcon {
         if (reason === Native.SystemTrayIcon.Trigger || reason === Native.SystemTrayIcon.DoubleClick)
             host.restoreWindow()
     }
+    function notifyUpdate(name, version) {
+        if (visible && !host.active && Ui.preferences.notifications && supportsMessages)
+            showMessage(Strings.updates, name + "  " + version)
+    }
     onMessageClicked: host.restoreWindow()
     onStatusChanged: {
         const last = previous

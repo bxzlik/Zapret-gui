@@ -1,4 +1,5 @@
 #include "WindowChrome.h"
+#include "updates/UpdateChannel.h"
 #include "core/Connection.h"
 #include "core/DiagnosticsController.h"
 #include "platform/WindowsDiagnostics.h"
@@ -43,6 +44,11 @@ public:
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    const auto args = app.arguments();
+    const bool updated = args.size() == 4 && args[1] == "--update-ready"
+        && args[2].startsWith("Local\\ZapretGUI.Update.");
+    if (updated && args[3] != APP_VERSION)
+        return 1;
     Instance instance(L"Local\\ZapretGUI.ShowWindow");
     if (!instance.primary())
         return instance.notified() ? 0 : 1;
@@ -79,6 +85,9 @@ int main(int argc, char *argv[])
     ProcessController process(connection, backend);
     WindowsService services;
     ServiceController service(connection, process, services);
+    UpdateChannel guiUpdates(programFiles);
+    QObject::connect(&guiUpdates, &UpdateChannel::exiting, &app, [] { QCoreApplication::exit(0); });
+    UpdateChannel flowUpdates(programFiles, &connection, &service);
     WindowsDiagnostics tools;
     DiagnosticsController diagnostics(connection, process, service, backend, tools);
     QSettings run(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)", QSettings::NativeFormat);
@@ -89,6 +98,8 @@ int main(int argc, char *argv[])
                                  {"diagnosticsModel", QVariant::fromValue(&diagnostics)},
                                  {"service", QVariant::fromValue(&service)},
                                  {"startup", QVariant::fromValue(&startup)},
+                                 {"guiUpdates", QVariant::fromValue(&guiUpdates)},
+                                 {"flowUpdates", QVariant::fromValue(&flowUpdates)},
                                  {"nativeTray", true},
                                  {"lists", QVariant::fromValue(&lists)},
                                  {"controls", QVariant::fromValue(&controls)},
@@ -105,6 +116,14 @@ int main(int argc, char *argv[])
     });
     if (!window->property("startHidden").toBool())
         window->show();
+    if (updated) {
+        if (const auto ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, args[2].toStdWString().c_str())) {
+            SetEvent(ready);
+            CloseHandle(ready);
+        }
+    }
+    guiUpdates.start();
+    flowUpdates.start();
     return app.exec();
 }
 

@@ -35,6 +35,16 @@ Item {
         anchors.rightMargin: 7
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
+        Action {
+            objectName: "updateBadge"
+            height: 29
+            anchors.verticalCenter: parent.verticalCenter
+            visible: bar.host.updateAvailable
+            enabled: bar.host.trayCanChange
+            text: Strings.updateAction
+            primary: true
+            onClicked: bar.host.showUpdates(!bar.host.guiUpdates.latest)
+        }
         Item {
             id: themeSlot
             width: 36

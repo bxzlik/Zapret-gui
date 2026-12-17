@@ -284,7 +284,9 @@ QString WindowsService::apply(const Service::Request &request)
         return failure();
     DWORD pid = 0;
     const auto current = readService(service.get(), &pid);
-    if (current != request.expected || !current.belongsTo(folder))
+    const auto owner = action == "reinstall" && !request.sourceFolder.isEmpty()
+        ? request.sourceFolder : folder;
+    if (current != request.expected || !current.belongsTo(owner))
         return "conflict";
     if (action == "stop" && current.state == "running") {
         // SCM may report STOPPED before the executable releases its driver handles.

@@ -9,13 +9,13 @@ Item {
     required property bool restartPending
     required property int tab
     required property string version
+    signal openUpdates()
     readonly property var values: model.values
     readonly property bool ready: values.game !== undefined
     readonly property bool busy: model.stage !== ""
     readonly property string info: {
         if (busy) return Strings.working
         const msg = model.message
-        if (msg === "newVersion") return Strings.controlMessages.newVersion.arg(model.latest)
         if (msg && msg !== "saved")
             return Strings.controlMessages[msg] || Strings.listMessages[msg] || Strings.messages[msg] || ""
         if (tab === 0 && ["External", "otherRunning"].includes(service.status)) return Strings.listMessages.external
@@ -136,8 +136,9 @@ Item {
                 CompactRow {
                     title: "Flowseal"
                     Action {
-                        text: Strings.checkNow
-                        onClicked: root.model.request("version")
+                        objectName: "flowUpdateButton"
+                        text: Strings.updates
+                        onClicked: root.openUpdates()
                     }
                 }
                 CompactRow {

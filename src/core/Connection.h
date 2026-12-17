@@ -43,6 +43,7 @@ public:
     QString executable() const { return m_active.executable; }
     QString fingerprint() const { return m_active.fingerprint; }
 
+    void adopt(Inspection release);
     void connectService(const QString &folder, const QString &strategy);
     void rememberStrategy(const QString &name);
     void lockForOperation() { m_locked = true; }

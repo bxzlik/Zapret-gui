@@ -47,7 +47,6 @@ void FlowsealController::close()
     m_settings = {};
     m_preview = {};
     m_message.clear();
-    m_latest.clear();
     m_stage.clear();
     watch();
     emit changed();
@@ -160,11 +159,11 @@ void FlowsealController::request(const QString &kind)
         prepare(kind, {});
         return;
     }
-    static const QMap<QString, QString> resources{{"version", "version.txt"}, {"ipset", "ipset-service.txt"},
+    static const QMap<QString, QString> resources{{"ipset", "ipset-service.txt"},
                                                   {"hosts", "hosts"}};
     if (!resources.contains(kind))
         return;
-    const int limit = kind == "version" ? 128 : kind == "hosts" ? 256 * 1024 : ListFiles::limit;
+    const int limit = kind == "hosts" ? 256 * 1024 : ListFiles::limit;
     QNetworkRequest req(QUrl("https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/"
                              + resources[kind]));
     req.setTransferTimeout(20000);
@@ -194,8 +193,6 @@ void FlowsealController::request(const QString &kind)
         else if (reply->error() != QNetworkReply::NoError
                  || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
             result.message = "network";
-        else if (kind == "version")
-            result.message = Flowseal::checkVersion(*body, flowsealVersion(m_settings.files.value("service.bat").value_or("")), m_latest);
         else {
             prepare(kind, *body);
             return;

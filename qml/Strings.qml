@@ -60,6 +60,7 @@ QtObject {
     readonly property var messages: ({
         unrecognizedService: ru ? "Проверьте папку службы, формат service.bat и выбранную стратегию." : "Check the service folder, service.bat format and selected strategy.",
         checking: ru ? "Проверяем папку…" : "Checking folder…",
+        noRelease: ru ? "Нет опубликованной сборки Flowseal." : "No published Flowseal release.",
         query: ru ? "Ищем релиз Flowseal…" : "Looking up the Flowseal release…",
         download: ru ? "Скачиваем Zapret" : "Downloading Zapret",
         unpack: ru ? "Проверяем SHA-256 и распаковываем…" : "Checking SHA-256 and extracting…",
@@ -161,13 +162,14 @@ QtObject {
         ? "Служба будет запускаться при загрузке Windows без повторного запроса."
         : "The service will start at Windows boot without asking again."
     readonly property var serviceProceed: ({
+        migrate: ru ? "Сменить сборку" : "Switch release",
         enable: ru ? "Включить Zapret" : "Turn on Zapret",
         restart: restart,
         change: ru ? "Сменить стратегию" : "Switch strategy",
         auto: ru ? "Включить автозапуск" : "Enable autostart"
     })
     function serviceFeedback(service) {
-        const reason = serviceText[service.message] || messages[service.message] || ""
+        const reason = serviceText[service.message] || updateText[service.message] || messages[service.message] || ""
         return service.recovery ? reason + " " + serviceText[service.recovery] : reason
     }
     readonly property var serviceText: ({
@@ -214,6 +216,44 @@ QtObject {
     readonly property string noMatch: ru ? "Выбрать файл" : "Choose file"
     readonly property string noBins: ru ? "Нет файлов .bin" : "No .bin files"
     readonly property string onStart: ru ? "Проверка обновлений" : "Check for updates"
+    readonly property string updates: ru ? "Обновления" : "Updates"
+    readonly property string updateAction: ru ? "Обновить" : "Update"
+    readonly property string manageUpdates: ru ? "Проверка и установка" : "Check and install"
+    readonly property string rollback: ru ? "Вернуть %1" : "Restore %1"
+    readonly property string install: ru ? "Установить %1" : "Install %1"
+    readonly property string history: ru ? "История версий" : "Version history"
+    readonly property string autoUpdates: ru ? "Автоматическая проверка" : "Automatic checks"
+    readonly property var intervals: ru ? ["Выкл.", "При запуске", "Раз в сутки", "Раз в неделю"]
+                                        : ["Off", "At startup", "Daily", "Weekly"]
+    readonly property string updateGui: ru ? "GUI закроется и запустится снова. Служба продолжит работу."
+                                          : "The GUI will close and restart. The service will keep running."
+    readonly property string updateFlow: ru ? "Списки и фильтры будут перенесены. Работающая служба перезапустится."
+                                           : "Lists and filters will be migrated. A running service will restart."
+    readonly property var updateText: ({
+        checking: ru ? "Проверяем GitHub…" : "Checking GitHub…",
+        noRelease: ru ? "Пока нет опубликованных релизов." : "No published releases yet.",
+        noBaseline: ru ? "Нет пакета текущей версии для отката. Установка отменена." : "No current package for recovery. Installation cancelled.",
+        available: ru ? "Доступно обновление" : "Update available",
+        current: ru ? "Установлена актуальная версия." : "Up to date.",
+        downloading: ru ? "Загрузка обновления" : "Downloading update",
+        baseline: ru ? "Загрузка текущей версии для отката" : "Downloading current version for recovery",
+        preparing: ru ? "Проверяем пакеты и готовим файлы…" : "Verifying packages and preparing files…",
+        switching: ru ? "Применяем изменения…" : "Applying changes…",
+        installed: ru ? "Сборка подключена." : "Release connected.",
+        dev: ru ? "Сборка для разработки. Установка из приложения недоступна." : "Development build. In-app installation unavailable.",
+        digest: ru ? "У пакета нет SHA-256. Загрузка заблокирована." : "Package has no SHA-256. Download blocked.",
+        hash: ru ? "Контрольная сумма пакета не совпала. Повторите загрузку." : "Package checksum mismatch. Download again.",
+        release: ru ? "В релизе нет подходящего пакета." : "No matching package in this release.",
+        package: ru ? "Проверьте состав пакета и тип установки." : "Check package contents and installation type.",
+        merge: ru ? "Не удалось совместить списки. Проверьте локальные изменения." : "Cannot merge lists. Review local edits.",
+        incompatible: ru ? "Не удалось перенести настройки или стратегию. Текущая сборка сохранена." : "Settings or strategy incompatible. Current release retained.",
+        helper: ru ? "Не удалось запустить помощник обновления." : "Could not start the updater.",
+        serviceChanged: ru ? "Команда службы отличается. Проверьте настройки и перезапустите службу." : "Service command differs. Review settings and restart the service.",
+        cacheError: ru ? "Сборка подключена, но пакет для отката не сохранён." : "Connected, but could not save the rollback package.",
+        network: ru ? "GitHub недоступен. Повторите проверку позже." : "GitHub unavailable. Try again later.",
+        unsafe: ru ? "Не удалось подтвердить безопасность папки или архива." : "Cannot verify the folder or archive.",
+        write: ru ? "Не удалось записать файлы. Проверьте права и место на диске." : "Could not write files. Check permissions and disk space."
+    })
     readonly property string checkNow: ru ? "Проверить сейчас" : "Check now"
     readonly property string updateIP: ru ? "Обновить IPSet" : "Update IPSet"
     readonly property string ipPreview: ru ? "Адресов и подсетей — %1. Заменить ipset-all.txt и включить режим «По списку»? Предыдущий файл сохранится в .zapretgui.bak."
@@ -237,8 +277,6 @@ QtObject {
         hostsChanged: ru ? "Проверьте кодировку hosts и целостность блока Zapret GUI." : "Check the hosts encoding and the Zapret GUI block.",
         externalChange: ru ? "Настройки изменились извне и перечитаны." : "Settings changed on disk and were reloaded.",
         network: ru ? "Не удалось получить данные с GitHub. Повторите попытку." : "Could not reach GitHub. Try again.",
-        current: ru ? "Установлена актуальная версия Flowseal." : "Flowseal is up to date.",
-        newVersion: ru ? "Доступен Flowseal %1." : "Flowseal %1 is available.",
         backup: ru ? "Не удалось создать резервную копию." : "Could not create a backup."
     })
     readonly property string controlsHint: ru ? "Настройки фильтров и службы зависят от версии подключённой сборки." : "Filter and service settings depend on the connected release."

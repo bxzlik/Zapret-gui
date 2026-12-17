@@ -4,6 +4,8 @@ import ZapretGui
 SettingsScroll {
     id: scroll
     required property var startup
+    required property bool available
+    signal openUpdates()
     required property var service
     section: body
     Component.onCompleted: startup.refresh()
@@ -128,6 +130,15 @@ SettingsScroll {
 
         SettingsGroup {
             title: Strings.about
+            SettingRow {
+                title: Strings.updates
+                Action {
+                    objectName: "openUpdates"
+                    primary: scroll.available
+                    text: scroll.available ? Strings.updateAction : Strings.manageUpdates
+                    onClicked: scroll.openUpdates()
+                }
+            }
             SettingRow {
                 title: Strings.version
                 Text {

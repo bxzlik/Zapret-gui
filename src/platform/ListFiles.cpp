@@ -38,7 +38,7 @@ struct Path {
             CloseHandle(handle);
     }
 
-    bool open(const QString &path)
+    bool open(const QString &path, bool createDirs = false)
     {
         const auto clean = QDir::fromNativeSeparators(path);
         if (clean.size() < 4 || clean.mid(1, 2) != ":/" || !clean.front().isLetter()
@@ -53,6 +53,8 @@ struct Path {
             name += "\\" + part;
             if (i == parts.size() - 1)
                 break;
+            if (createDirs && !CreateDirectoryW(wide(name), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+                return false;
             auto h = CreateFileW(wide(name), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                  nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (h == INVALID_HANDLE_VALUE)
@@ -67,7 +69,7 @@ struct Path {
     }
 };
 
-QString load(const QString &name, Snapshot &result, Handle &file, bool replacing = false)
+QString load(const QString &name, Snapshot &result, Handle &file, bool replacing = false, int maxBytes = limit)
 {
     result.reset();
     // A watcher or another reader may still hold the previous file briefly.
@@ -88,7 +90,7 @@ QString load(const QString &name, Snapshot &result, Handle &file, bool replacing
         return "unsafe";
     if (replacing && info.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
         return "write";
-    if (info.nFileSizeHigh || info.nFileSizeLow > limit)
+    if (info.nFileSizeHigh || info.nFileSizeLow > DWORD(maxBytes))
         return "limit";
     QByteArray bytes(info.nFileSizeLow, Qt::Uninitialized);
     DWORD count = 0;
@@ -150,11 +152,36 @@ struct Staged {
 };
 } // namespace
 
-QString read(const QString &path, Snapshot &data)
+QString read(const QString &path, Snapshot &data, int maxBytes)
 {
     Path target;
     Handle file;
-    return target.open(path) ? load(target.name, data, file) : "unsafe";
+    return target.open(path) ? load(target.name, data, file, false, maxBytes) : "unsafe";
+}
+
+// Only used for a file in a verified portable package. The old ZIP is
+// the backup. An unexpected local file must never be replaced or removed.
+QString replacePackageFile(const QString &path, const Snapshot &expected, const Snapshot &replacement)
+{
+    Path target;
+    if (!target.open(path, replacement.has_value()))
+        return "unsafe";
+    Handle file;
+    Snapshot current;
+    if (auto error = load(target.name, current, file, true, 128 * 1024 * 1024); !error.isEmpty())
+        return error;
+    if (current != expected)
+        return "conflict";
+    if (!replacement) {
+        FILE_DISPOSITION_INFO discard{TRUE};
+        return current && SetFileInformationByHandle(file.value, FileDispositionInfo, &discard, sizeof(discard))
+            ? "" : "write";
+    }
+    Staged next;
+    if (!next.write(target.name, *replacement))
+        return "write";
+    file.close();
+    return next.commit(target.name, current) ? "" : "write";
 }
 
 QString save(const QString &path, const Snapshot &expected, const QByteArray &bytes)

@@ -47,6 +47,8 @@ bool Service::Snapshot::belongsTo(const QString &folder) const
 QString Service::Backend::perform(Request &input)
 {
     input.recovery.clear();
+    if (input.action == "migrate")
+        return migrate(input);
     auto request = input;
     const auto action = request.action;
     const auto original = request.expected;
@@ -171,11 +173,25 @@ ServiceController::ServiceController(Connection &connection, ProcessController &
         if (result.warning) {
             m_warning = result.warning;
             const auto &r = *m_warning;
-            emit warningRequested(r.action, r.target.folder, r.target.strategy, r.automatic);
+            emit warningRequested(r.action, r.action == "migrate" ? r.sourceFolder : r.target.folder, r.target.strategy, r.automatic);
             emit changed();
             return;
         }
-        if (busy()) {
+        if (m_action == "migrate") {
+            if (result.message.isEmpty()) {
+                m_connection.adopt(std::move(m_target));
+                rememberPending({});
+            } else if (m_target.staging && (result.snapshot.belongsTo(m_target.folder)
+                       || result.recovery == "restoreFailed" || result.recovery == "restoreSkipped")) {
+                // A failed SCM recovery may still refer to the new directory.
+                m_target.staging->setAutoRemove(false);
+            }
+            m_target = {};
+            m_message = result.message;
+            m_recovery = result.recovery;
+            finishOperation();
+            emit switched(result.message);
+        } else if (busy()) {
             const auto action = m_action;
             if (installed() && (action == "enable" || action == "restart")
                 && result.message.isEmpty())
@@ -403,7 +419,11 @@ void ServiceController::resolveWarning(bool proceed)
     auto request = std::move(*m_warning);
     m_warning.reset();
     if (!proceed) {
+        const bool switching = m_action == "migrate";
+        m_target = {};
         finishOperation();
+        if (switching)
+            emit switched("cancelled");
         emit changed();
         refresh();
         return;
@@ -435,8 +455,120 @@ void ServiceController::submit(const Service::Request &request)
             && (snapshot.state != "running" || snapshot.strategy != request.target.strategy
                 || !snapshot.belongsTo(request.target.folder)))
             error = "failed";
+        if (error.isEmpty() && request.action == "migrate"
+            && (snapshot.state != request.expected.state || (snapshot.state != "missing"
+                && (!snapshot.belongsTo(request.target.folder) || snapshot.automatic != request.expected.automatic
+                    || snapshot.flowseal != request.expected.flowseal || snapshot.strategy != request.expected.strategy))))
+            error = "conflict";
         if (request.recovery == "restored" && snapshot != request.expected)
             request.recovery = "restoreFailed";
         return Result{snapshot, error, {}, request.recovery};
     }));
+}
+
+bool ServiceController::switchRelease(Inspection target, std::function<bool()> unchanged)
+{
+    if (!idle() || !target.compatible() || m_connection.launchBlocked()
+        || (!installed() && (state() != "missing" || m_process.status() != "Off")))
+        return false;
+    const auto choice = installed() ? strategy() : m_connection.strategy();
+    if (!choice.isEmpty() && !target.compatibleStrategies.contains(choice))
+        return false;
+    Service::Request request{"migrate", m_snapshot, {target.folder, choice, target.executable},
+                             target.fingerprint, {}, automatic()};
+    request.unchanged = std::move(unchanged);
+    request.sourceFolder = m_connection.folder();
+    request.sourceFingerprint = m_connection.fingerprint();
+    m_target = std::move(target);
+    m_action = "migrate";
+    m_message.clear();
+    m_recovery.clear();
+    m_connection.lockForOperation();
+    m_process.setServiceBusy(true);
+    submit(request);
+    return true;
+}
+
+QString Service::Backend::migrate(Request &input)
+{
+    const auto original = input.expected;
+    if (inspect() != original || input.sourceFolder.isEmpty() || input.sourceFingerprint.isEmpty()
+        || input.fingerprint.isEmpty() || input.sourceFolder == input.target.folder)
+        return "conflict";
+    if (folderAccess(input.target.folder) != FolderAccess::Protected)
+        return "unsafe";
+    if (inspectFolder(input.sourceFolder, false).fingerprint != input.sourceFingerprint
+        || inspectFolder(input.target.folder, false).fingerprint != input.fingerprint)
+        return "changed";
+    if (input.unchanged && !input.unchanged())
+        return "changed";
+    if (original.state == "missing")
+        return inspect() == original ? QString() : "conflict";
+    if (!original.belongsTo(input.sourceFolder) || original.strategy != input.target.strategy
+        || (original.state != "running" && original.state != "stopped"))
+        return "conflict";
+
+    auto next = input;
+    next.automatic = original.automatic;
+    auto old = next;
+    old.target.folder = input.sourceFolder;
+    old.fingerprint = input.sourceFingerprint;
+    old.sourceFolder.clear();
+    const auto access = folderAccess(old.target.folder);
+    if (access == FolderAccess::Invalid)
+        return "unsafe";
+    if (!Flowseal::serviceCommand(old.target, old.fingerprint, old.command).isEmpty()
+        || old.command != original.command)
+        return "serviceChanged";
+    if (!Flowseal::serviceCommand(next.target, next.fingerprint, next.command).isEmpty()
+        || (input.writableConfirmed && input.command != next.command))
+        return "changed";
+    if (access == FolderAccess::Writable && !input.writableConfirmed) {
+        input.command = next.command;
+        return "confirmFolder";
+    }
+    const auto step = [this](Request &request, const QString &action) {
+        request.action = action;
+        return apply(request);
+    };
+    const bool running = original.state == "running";
+    if (input.unchanged && !input.unchanged())
+        return "changed";
+    if (running) {
+        if (auto error = step(old, "stop"); !error.isEmpty())
+            return error;
+        next.expected.state = "stopped";
+    }
+    const auto stopped = next.expected;
+    auto error = step(next, "reinstall");
+    if (error.isEmpty()) {
+        next.expected.command = next.command;
+        if (running)
+            error = step(next, "start");
+        auto wanted = next.expected;
+        wanted.state = original.state;
+        if (error.isEmpty() && inspect() == wanted)
+            return {};
+        if (error.isEmpty())
+            error = "serviceExited";
+    }
+
+    // Only undo our own change, while the service is known to be stopped.
+    input.recovery = "restoreSkipped";
+    if (error == "conflict" || error == "timeout" || inspect() != next.expected)
+        return error;
+    QString checked;
+    if (!Flowseal::serviceCommand(old.target, old.fingerprint, checked).isEmpty() || checked != original.command)
+        return error;
+    input.recovery = "restoreFailed";
+    old.expected = next.expected;
+    if (old.expected != stopped) {
+        old.sourceFolder = next.target.folder;
+        if (!step(old, "reinstall").isEmpty())
+            return error;
+    }
+    old.expected = stopped;
+    if ((!running || step(old, "start").isEmpty()) && inspect() == original)
+        input.recovery = "restored";
+    return error;
 }

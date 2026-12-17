@@ -14,7 +14,6 @@ class FlowsealController final : public QObject
     Q_PROPERTY(QVariantMap values READ values NOTIFY changed)
     Q_PROPERTY(QString stage READ stage NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
-    Q_PROPERTY(QString latest READ latest NOTIFY changed)
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
 
 public:
@@ -23,7 +22,6 @@ public:
     QVariantMap values() const { return m_settings.error.isEmpty() ? m_settings.values : QVariantMap{}; }
     QString stage() const { return m_stage; }
     QString message() const { return m_message; }
-    QString latest() const { return m_latest; }
     QVariantMap preview() const;
 
     Q_INVOKABLE void open(const QString &folder, const QString &version);
@@ -56,7 +54,6 @@ private:
     QString m_folder;
     QString m_stage;
     QString m_message;
-    QString m_latest;
     Flowseal::Settings m_settings;
     Flowseal::Preview m_preview;
     QFileSystemWatcher m_files;

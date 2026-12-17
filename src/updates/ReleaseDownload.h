@@ -4,12 +4,13 @@
 #include <QNetworkAccessManager>
 #include <QPointer>
 
-class ReleaseDownload final : public QObject
+class ReleaseDownload : public QObject
 {
     Q_OBJECT
 public:
-    void start(const QString &version = {});
-    void cancel();
+    virtual void start(const QString &version = {}, const QString &kind = {}, bool checkOnly = false);
+    virtual void fetch(const Release &release);
+    virtual void cancel();
 
 signals:
     void progress(int percent);
@@ -22,5 +23,8 @@ private:
     QPointer<QNetworkReply> m_reply;
     Release m_release;
     QString m_version;
+    QString m_kind;
+    bool m_checkOnly = false;
+    bool m_prefixed = false;
     bool m_retryWithPrefix = false;
 };

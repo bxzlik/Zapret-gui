@@ -13,12 +13,30 @@ Window {
     required property var service
     required property var diagnosticsModel
     required property var startup
+    required property var guiUpdates
+    required property var flowUpdates
+    readonly property bool updateAvailable: !!guiUpdates.latest || !!flowUpdates.latest
+    readonly property bool updating: [guiUpdates, flowUpdates].some(u => !!u.stage && u.stage !== "checking")
+    function showUpdates(flow) {
+        if (!trayCanChange || serviceWarning.visible) return
+        updates.flow = flow
+        updates.open()
+    }
+    Updates { id: updates; host: window }
+    Connections {
+        target: window.guiUpdates
+        function onAvailable() { tray.notifyUpdate("Zapret GUI", window.guiUpdates.latest) }
+    }
+    Connections {
+        target: window.flowUpdates
+        function onAvailable() { tray.notifyUpdate("Flowseal", window.flowUpdates.latest) }
+    }
     property bool nativeTray: false
     property bool trayReady: nativeTray && tray.available
     readonly property bool startHidden: trayReady && Ui.preferences.startInTray
-    readonly property bool changingSystem: service.busy || controls.stage === "save"
+    readonly property bool changingSystem: updating || service.busy || controls.stage === "save"
     readonly property bool guarded: editing && content.item && content.item.needsGuard
-    readonly property bool trayCanChange: !diagnosticsModel.stage && !changingSystem && !guarded && !controls.stage
+    readonly property bool trayCanChange: !updates.visible && !diagnosticsModel.stage && !changingSystem && !guarded && !controls.stage
                                            && !controls.preview.kind && !connection.stage
     function restoreWindow() {
         if (visibility === Window.Minimized) showNormal()
@@ -55,7 +73,7 @@ Window {
     property bool allowClose: false
     readonly property bool restartPending: service.restartPending
     function navigate(index) {
-        if (index === page || changingSystem) return
+        if (index === page || changingSystem || updates.visible) return
         if (page === 3 && ["preparing", "confirm"].includes(diagnosticsModel.stage))
             diagnosticsModel.cancel()
         if (editing && content.item)
@@ -222,7 +240,14 @@ Window {
             enabled: !window.service.busy
             restartPending: window.restartPending
             version: window.connection.version
+            onOpenUpdates: window.showUpdates(true)
             Component.onCompleted: model.open(window.connection.folder, version)
+            Connections {
+                target: window.service
+                function onSwitched(error) {
+                    if (!error) window.controls.open(window.connection.folder, window.connection.version)
+                }
+            }
             Component.onDestruction: model.close()
         }
     }
@@ -241,7 +266,15 @@ Window {
             tab: window.diagnosticsTab
         }
     }
-    Component { id: settings; SettingsPage { startup: window.startup; service: window.service } }
+    Component {
+        id: settings
+        SettingsPage {
+            startup: window.startup
+            service: window.service
+            available: window.updateAvailable
+            onOpenUpdates: window.showUpdates(!window.guiUpdates.latest && !!window.flowUpdates.latest)
+        }
+    }
     FolderDialog {
         id: picker
         title: Strings.folder

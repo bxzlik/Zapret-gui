@@ -165,6 +165,17 @@ void Connection::finish(Inspection result)
     emit changed();
 }
 
+void Connection::adopt(Inspection release)
+{
+    m_userSelected = true;
+    m_discovering = true;
+    m_choice = m_strategy;
+    m_message.clear();
+    m_detail.clear();
+    m_cancelled = std::make_shared<std::atomic_bool>(false);
+    finish(std::move(release));
+}
+
 void Connection::cancel()
 {
     if (m_stage.isEmpty())

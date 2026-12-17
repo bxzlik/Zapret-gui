@@ -1,4 +1,7 @@
 #include "core/Connection.h"
+#include "updates/UpdateChannel.h"
+#include "updates/GuiInstall.h"
+#include "updates/FlowMigration.h"
 #include "core/DiagnosticsController.h"
 #include <QJsonDocument>
 #include "core/FlowsealController.h"
@@ -1585,6 +1588,313 @@ private slots:
         }
     }
 
+    void updatePackages()
+    {
+        const auto digest = QByteArray(64, 'b');
+        for (const QString &kind : {"portable", "exe", "msi"}) {
+            const QString name = "ZapretGUI-1.0.2" + (kind == "portable" ? "-portable.zip" : "." + kind);
+            const auto body = QString("{\"tag_name\":\"v1.0.2\",\"body\":\"<img src=bad>\",\"assets\":[{\"name\":\"%1\",\"size\":123,\"digest\":\"sha256:%2\",\"browser_download_url\":\"https://github.com/bxzlik/Zapret-gui/releases/download/v1.0.2/%1\"}]}")
+                                  .arg(name, QString::fromLatin1(digest)).toUtf8();
+            auto release = Release::parse(body, kind);
+            QVERIFY(release.error.isEmpty());
+            QCOMPARE(release.version, "1.0.2");
+            QCOMPARE(release.notes, "<img src=bad>");
+            QCOMPARE(Release::parse(body, kind == "exe" ? "portable" : "exe").error, "release");
+            QCOMPARE(Release::parse(QByteArray(body).replace("github.com", "example.org"), kind).error, "release");
+            QCOMPARE(Release::parse(QByteArray(body).replace(digest, "bad"), kind).error, "digest");
+            QCOMPARE(Release::parse(QByteArray(body).replace("\"body\":", "\"prerelease\":true,\"body\":"), kind).error, "release");
+        }
+        QVERIFY(!UpdateChannel::due(0, 0, 100000, true));
+        QVERIFY(UpdateChannel::due(1, 0, 100000, true));
+        QVERIFY(!UpdateChannel::due(1, 0, 100000, false));
+        QVERIFY(UpdateChannel::due(2, 1, 86401, false));
+        QVERIFY(!UpdateChannel::due(2, 1, 86400, false));
+        QVERIFY(!UpdateChannel::due(3, 1, 86401, false));
+        QVERIFY(UpdateChannel::due(3, 1, 604801, false));
+        QVERIFY(UpdateChannel::due(3, 100, 1, false));
+    }
+
+    void channelRoundTrip()
+    {
+        struct Source final : ReleaseDownload {
+            int checks = 0, downloads = 0;
+            QString version;
+            void start(const QString &tag, const QString &, bool check) override {
+                check ? ++checks : ++downloads;
+                version = tag;
+            }
+            void fetch(const Release &release) override {
+                ++downloads;
+                version = release.version;
+            }
+        };
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+        writeFile(folder + "/lists/list-general-user.txt", "first.example\n");
+        Connection c;
+        c.check(QUrl::fromLocalFile(folder));
+        QTRY_COMPARE(c.version(), "2.0.0");
+        c.choose("general.bat");
+        QTRY_COMPARE(c.strategy(), "general.bat");
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        FakeService backend;
+        ServiceController service(c, process, backend);
+        QTRY_COMPARE(process.status(), "Off");
+        QTRY_COMPARE(service.state(), "missing");
+        const auto root = temp.filePath("channel-cache");
+        QVERIFY(QDir().mkdir(root));
+        UpdateChannel::Storage store{[root](const QString &, const QString &, bool) { return root; },
+                                     [root](const QString &p) { return p.startsWith(root + "/"); }};
+        auto network = std::make_unique<Source>();
+        auto *source = network.get();
+        UpdateChannel updates(store, std::move(network), &c, &service);
+        QSignalSpy offered(&updates, &UpdateChannel::available);
+        const auto baseline = archive(files);
+        auto old = releaseFor(baseline);
+        old.version = "2.0.0";
+        const auto zip = archive(files, {{"service.bat", sample("service.bat").replace("2.0.0", "2.4.0")}});
+        auto next = releaseFor(zip);
+        next.version = "2.4.0";
+        next.notes = "changes";
+        next.url = QUrl("https://example.org/release.zip");
+        updates.start();
+        QTRY_COMPARE(source->checks, 1);
+        emit source->finished(next, {});
+        QCOMPARE(updates.notes(), "changes");
+        QCOMPARE(offered.size(), 1);
+        QCOMPARE(source->downloads, 0);
+        updates.check();
+        emit source->finished(next, {});
+        QCOMPARE(offered.size(), 1);
+        updates.setInterval(0);
+        updates.install(false);
+        emit source->progress(47);
+        QCOMPARE(updates.progress(), 47);
+        updates.cancel();
+        QCOMPARE(updates.message(), "cancelled");
+        QCOMPARE(c.version(), "2.0.0");
+        updates.install(false);
+        QCOMPARE(source->version, "2.4.0");
+        emit source->finished(next, "corrupt");
+        emit source->finished(old, baseline);
+        QTRY_COMPARE(updates.message(), "hash");
+        QCOMPARE(c.version(), "2.0.0");
+        updates.install(false);
+        emit source->finished(next, zip);
+        QCOMPARE(source->version, "2.0.0");
+        emit source->finished(old, baseline);
+        QTRY_VERIFY(updates.stage().isEmpty());
+        QCOMPARE(updates.message(), "installed");
+        QCOMPARE(c.version(), "2.4.0");
+        QCOMPARE(updates.previous(), "2.0.0");
+        QCOMPARE(updates.latest(), "");
+        const auto saved = c.folder();
+        writeFile(saved + "/lists/list-general-user.txt", "after.example\n");
+        auto offline = std::make_unique<Source>();
+        auto *requests = offline.get();
+        UpdateChannel reopened(store, std::move(offline), &c, &service);
+        QCOMPARE(reopened.previous(), "2.0.0");
+        reopened.install(true);
+        QTRY_VERIFY(reopened.stage().isEmpty());
+        QCOMPARE(reopened.message(), "installed");
+        QCOMPARE(reopened.version(), "2.0.0");
+        QCOMPARE(reopened.previous(), "2.4.0");
+        QCOMPARE(requests->downloads, 0);
+        QCOMPARE(c.strategy(), "general.bat");
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(c.folder() + "/lists/list-general-user.txt", data), "");
+        QCOMPARE(data.value(), "after.example\n");
+        QCOMPARE(ListFiles::read(folder + "/lists/list-general-user.txt", data), "");
+        QCOMPARE(data.value(), "first.example\n");
+        QCOMPARE(backend.calls.load(), 0);
+        QCOMPARE(fake.starts.load(), 0);
+    }
+
+    void portableUpdate()
+    {
+        const auto app = folder + "/app";
+        const QStringList names{"ZapretGUI/ZapretGUI.exe", "ZapretGUI/ZapretUpdate.exe",
+            "ZapretGUI/ZapretStartup.exe", "ZapretGUI/Qt6Core.dll", "ZapretGUI/Qt6Network.dll",
+            "ZapretGUI/qml/QtQuick/Controls/images/indicator@2x.png", "ZapretGUI/package.txt"};
+        const auto old = archive(names + QStringList{"ZapretGUI/old.dll"},
+                                 {{"ZapretGUI/package.txt","portable"}, {"ZapretGUI/ZapretGUI.exe","first"}});
+        const auto next = archive(names + QStringList{"ZapretGUI/plugins/new.dll"},
+                                  {{"ZapretGUI/package.txt","portable"}, {"ZapretGUI/ZapretGUI.exe","second"}});
+        Packages pair{{releaseFor(old), old}, {releaseFor(next), next}, app};
+        pair.previous.release.version = "1.0.0";
+        pair.current.release.version = "1.0.1";
+        QVERIFY(pair.save(folder + "/pending"));
+        QVERIFY(publishPair(folder + "/pending", folder + "/pair"));
+        QCOMPARE(Packages::read(folder + "/pair", true).previous.release.version, "1.0.0");
+        QCOMPARE(Packages::read(folder + "/pair").current.bytes, next);
+        QVERIFY(pair.previous.release.extract(old, folder, false, true).isEmpty());
+        QVERIFY(QDir().rename(folder + "/ZapretGUI", app));
+        QCOMPARE(packageKind(app), "portable");
+        writeFile(app + "/personal.txt", "keep");
+        QCOMPARE(GuiInstall::prepare(pair, "portable", folder, false), "");
+        QStringList starts;
+        const auto failed = GuiInstall::apply("portable", app, folder, {}, [&](const QString &version) {
+            starts << version;
+            return version == "1.0.0";
+        }, pair);
+        QCOMPARE(failed, "restored");
+        QCOMPARE(starts, QStringList({"1.0.1", "1.0.0"}));
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(app + "/ZapretGUI.exe", data), "");
+        QCOMPARE(data.value(), "first");
+        QVERIFY(!QFileInfo::exists(app + "/plugins/new.dll"));
+        writeFile(app + "/plugins/new.dll", "local");
+        QCOMPARE(GuiInstall::replacePortable(app, folder + "/old/ZapretGUI", folder + "/next/ZapretGUI"), "conflict");
+        QCOMPARE(ListFiles::read(app + "/ZapretGUI.exe", data), "");
+        QCOMPARE(data.value(), "first");
+        QVERIFY(QFile::remove(app + "/plugins/new.dll"));
+        QCOMPARE(GuiInstall::apply("portable", app, folder, {}, [](const QString &) { return true; }, pair), "");
+        QVERIFY(!QFileInfo::exists(app + "/old.dll"));
+        QCOMPARE(ListFiles::read(app + "/ZapretGUI.exe", data), "");
+        QCOMPARE(data.value(), "second");
+        QCOMPARE(ListFiles::read(app + "/personal.txt", data), "");
+        QCOMPARE(data.value(), "keep");
+        QFile corrupt(folder + "/pair");
+        QVERIFY(corrupt.open(QIODevice::ReadWrite) && corrupt.seek(corrupt.size() - 3));
+        QVERIFY(corrupt.write("xyz") == 3);
+        corrupt.close();
+        QVERIFY(Packages::read(folder + "/pair").previous.bytes.isEmpty());
+        QCOMPARE(GuiInstall::prepare(pair, "portable", folder, true), "cancelled");
+    }
+
+    void installerUpdate()
+    {
+        for (const QString &kind : {"exe", "msi"}) {
+            Packages pair{{releaseFor("old"), "old"}, {releaseFor("new"), "new"}, folder};
+            pair.previous.release.version = "1.0.0";
+            pair.current.release.version = "1.0.1";
+            QCOMPARE(GuiInstall::prepare(pair, kind, folder, false), "");
+            QStringList attempts;
+            auto run = [&](const QString &type, const QString &path) {
+                attempts.append(QFileInfo(path).fileName());
+                return type == kind && path.endsWith("old." + type);
+            };
+            QCOMPARE(GuiInstall::apply(kind, folder, folder, run, [](const QString &v) { return v == "1.0.0"; }, pair), "restored");
+            QCOMPARE(attempts, QStringList({"next." + kind, "old." + kind}));
+            writeFile(folder + "/next." + kind, "changed");
+            attempts.clear();
+            QCOMPARE(GuiInstall::apply(kind, folder, folder, run, [](const QString &) { return true; }, pair), "restored");
+            QVERIFY(attempts.isEmpty());
+        }
+    }
+
+    void flowMigration()
+    {
+        QMap<QString, QByteArray> changes{{"lists/list-general.txt","a.example\nb.example\nc.example\n"},
+                                          {"utils/youtube_ws.enabled","mode=disabled"},
+                                          {"bin/udp.bin","fake"}};
+        const auto names = files + QStringList{"utils/youtube_ws.enabled","bin/udp.bin"};
+        const auto old = archive(names, changes);
+        changes["service.bat"] = sample("service.bat").replace("2.0.0", "2.1.0");
+        changes["lists/list-general.txt"] = "a.example\nc.example\nnew.example\n";
+        changes["bin/udp.bin"] = "newfake";
+        const auto zip = archive(names, changes);
+        const auto base = releaseFor(old).unpack(old, temp.path(), false);
+        const auto active = releaseFor(old).unpack(old, temp.path(), false);
+        const auto target = releaseFor(zip).unpack(zip, temp.path(), false);
+        QVERIFY(base.compatible() && active.compatible() && target.compatible());
+        writeFile(active.folder + "/lists/list-general.txt", "# comment\nb.example\nc.example\nmy.example\n");
+        writeFile(active.folder + "/lists/list-general-user.txt", "# user\r\none.example\r\n");
+        writeFile(active.folder + "/lists/ipset-all.txt", "");
+        writeFile(active.folder + "/lists/ipset-all.txt.backup", "192.0.2.1\n");
+        writeFile(active.folder + "/bin/ACTIVE_GAME_UDP.bin", "fake");
+        writeFile(active.folder + "/utils/game_filter.enabled", "mode=all\ntcp=123\nudp=80");
+        writeFile(active.folder + "/utils/check_updates.enabled", "ENABLED");
+        FlowMigration migration;
+        QCOMPARE(migration.prepare(active, base, target, "missing.bat", false), "incompatible");
+        QCOMPARE(migration.prepare(active, base, target, "general.bat", false), "");
+        ListFiles::Snapshot data;
+        QCOMPARE(ListFiles::read(target.folder + "/lists/list-general.txt", data), "");
+        QCOMPARE(data.value(), "# comment\nc.example\nmy.example\nnew.example\n");
+        QCOMPARE(ListFiles::read(target.folder + "/lists/list-general-user.txt", data), "");
+        QCOMPARE(data.value(), "# user\r\none.example\r\n");
+        QCOMPARE(ListFiles::read(target.folder + "/bin/ACTIVE_GAME_UDP.bin", data), "");
+        QCOMPARE(data.value(), "newfake");
+        const auto migrated = Flowseal::Settings::read(target.folder);
+        QCOMPARE(migrated.values["ipset"].toInt(), 2);
+        QCOMPARE(migrated.values["game"].toInt(), 1);
+        QCOMPARE(migrated.values["updates"].toInt(), 1);
+        QCOMPARE(migrated.values["tcp"].toString(), "123");
+        QCOMPARE(migrated.files["lists/ipset-all.txt.backup"].value(), "192.0.2.1\n");
+        QVERIFY(migration.unchanged());
+        writeFile(active.folder + "/lists/list-general-user.txt", "changed");
+        QVERIFY(!migration.unchanged());
+    }
+
+    void switchRelease()
+    {
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+        const auto zip = archive(files + QStringList{"utils/youtube_ws.enabled"},
+            {{"service.bat", sample("service.bat").replace("2.0.0", "2.1.0")},
+             {"utils/youtube_ws.enabled", "mode=disabled"}});
+        auto next = releaseFor(zip).unpack(zip, temp.path(), false);
+        QVERIFY(next.compatible());
+        Connection c;
+        c.check(QUrl::fromLocalFile(folder));
+        QTRY_COMPARE(c.version(), "2.0.0");
+        c.choose("general.bat");
+        QTRY_COMPARE(c.strategy(), "general.bat");
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        FakeService backend;
+        backend.snapshot = {"running", Flowseal::servicePrefix(folder) + " --test", c.strategy(), true, true};
+        const auto old = backend.snapshot;
+        ServiceController service(c, process, backend);
+        QTRY_VERIFY(service.running());
+        QVERIFY(service.switchRelease(next, [] { return false; }));
+        QTRY_VERIFY(!service.busy());
+        QCOMPARE(service.message(), "changed");
+        QCOMPARE(backend.calls.load(), 0);
+        QSignalSpy switched(&service, &ServiceController::switched);
+        backend.error = "denied";
+        backend.failAction = "start";
+        backend.onFailure = [&] { backend.error.clear(); };
+        QVERIFY(service.switchRelease(next));
+        QVERIFY(!service.switchRelease(next));
+        QTRY_COMPARE(switched.size(), 1);
+        QCOMPARE(service.recovery(), "restored");
+        QVERIFY(backend.snapshot == old);
+        QCOMPARE(c.version(), "2.0.0");
+        QCOMPARE(backend.steps, QStringList({"stop","reinstall","start","reinstall","start"}));
+        backend.steps.clear();
+        backend.error = "failed";
+        backend.onFailure = [&] { backend.snapshot.command = "external"; };
+        QVERIFY(service.switchRelease(next));
+        QTRY_COMPARE(switched.size(), 2);
+        QCOMPARE(service.recovery(), "restoreSkipped");
+        QCOMPARE(backend.snapshot.command, "external");
+        QCOMPARE(backend.steps, QStringList({"stop","reinstall","start"}));
+        backend.error.clear();
+        backend.snapshot = old;
+        service.refresh();
+        QTRY_VERIFY(service.running());
+        QVERIFY(service.switchRelease(next));
+        QTRY_COMPARE(switched.size(), 3);
+        QCOMPARE(c.version(), "2.1.0");
+        QVERIFY(service.running() && service.automatic() && service.fromBatch());
+        QCOMPARE(c.strategy(), "general.bat");
+        QVERIFY(backend.snapshot.belongsTo(next.folder));
+        Connection reopened;
+        QTRY_COMPARE(reopened.version(), "2.1.0");
+        QTRY_COMPARE(reopened.strategy(), "general.bat");
+        QCOMPARE(fake.starts.load(), 0);
+        backend.snapshot.state = "stopped";
+        service.refresh();
+        QTRY_COMPARE(service.state(), "stopped");
+        backend.steps.clear();
+        QVERIFY(service.switchRelease(inspectFolder(folder, false)));
+        QTRY_COMPARE(switched.size(), 4);
+        QCOMPARE(backend.steps, QStringList({"reinstall"}));
+        QCOMPARE(c.version(), "2.0.0");
+        QCOMPARE(service.state(), "stopped");
+        QVERIFY(service.automatic());
+    }
+
     void ui()
     {
         QFETCH(int, theme);
@@ -1616,9 +1926,13 @@ private slots:
         Startup startup(run, folder + "/helper.bat");
         ListEditor lists;
         FlowsealController controls(folder + "/system/hosts");
+        UpdateChannel guiUpdates({});
+        UpdateChannel flowUpdates({}, &connection, &service);
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"platform", QVariant::fromValue(this)}, {"chrome", QVariant::fromValue(this)},
                                      {"diagnosticsModel", QVariant::fromValue(&diagnostics)},
+                                     {"guiUpdates", QVariant::fromValue(&guiUpdates)},
+                                     {"flowUpdates", QVariant::fromValue(&flowUpdates)},
                                      {"startup", QVariant::fromValue(&startup)},
                                      {"service", QVariant::fromValue(&service)},
                                      {"lists", QVariant::fromValue(&lists)},
@@ -1782,6 +2096,20 @@ private slots:
         QCOMPARE(fake.starts.load(), 0);
         window->setProperty("page", 4);
         capture("settingsTop");
+        press("openUpdates");
+        auto *updates = window->findChild<QObject *>("updates");
+        QTRY_VERIFY(updates && updates->property("opened").toBool());
+        press("updateInterval0");
+        QCOMPARE(guiUpdates.interval(), 0);
+        QCOMPARE(flowUpdates.interval(), 2);
+        press("updateComponent1");
+        press("updateInterval3");
+        QCOMPARE(flowUpdates.interval(), 3);
+        QCOMPARE(QSettings().value("Updates/Flowseal/interval").toInt(), 3);
+        QCOMPARE(QSettings().value("Updates/GUI/interval").toInt(), 0);
+        capture("channels");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!updates->property("visible").toBool());
         press("serviceStartup0");
         QVERIFY(!service.automatic());
         QCOMPARE(backend.calls.load(), 0);
@@ -1995,12 +2323,20 @@ private slots:
         FlowsealController model(hosts);
         model.open(folder, "2.0.0");
         QTRY_VERIFY(!model.values().isEmpty());
-        model.request("version");
-        model.cancel();
-        QTRY_COMPARE(model.message(), "cancelled");
-        model.request("version");
-        QTRY_VERIFY_WITH_TIMEOUT(model.stage().isEmpty(), 30000);
-        QVERIFY2(!model.latest().isEmpty(), qPrintable(model.message()));
+        Connection c;
+        c.check(QUrl::fromLocalFile(folder));
+        QTRY_COMPARE(c.version(), "2.0.0");
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        FakeService backend;
+        ServiceController service(c, process, backend);
+        UpdateChannel channel({}, &c, &service);
+        channel.check();
+        channel.cancel();
+        QCOMPARE(channel.message(), "cancelled");
+        channel.check();
+        QTRY_VERIFY_WITH_TIMEOUT(channel.stage().isEmpty(), 30000);
+        QVERIFY2(channel.message() == "current" || channel.message() == "available", qPrintable(channel.message()));
         for (auto kind : {"ipset", "hosts"}) {
             model.request(kind);
             QTRY_VERIFY_WITH_TIMEOUT(model.stage().isEmpty(), 30000);

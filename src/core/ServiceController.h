@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProcessController.h"
+#include "zapret/Inspection.h"
 #include <optional>
 
 namespace Service {
@@ -36,6 +37,9 @@ struct Request {
     QByteArray trustedDriver;
     bool driverMismatch = false;
     QString recovery;
+    QString sourceFolder;
+    QString sourceFingerprint;
+    std::function<bool()> unchanged;
 };
 
 class Backend {
@@ -45,6 +49,8 @@ public:
     // All steps recheck the expected SCM snapshot. A failed start must not leave
     // a newly created automatic service behind.
     virtual QString perform(Request &request);
+private:
+    QString migrate(Request &request);
 
 protected:
     virtual FolderAccess folderAccess(const QString &folder) const = 0;
@@ -88,6 +94,7 @@ public:
     bool canToggle() const;
     bool canRestart() const;
     bool canConfigure() const;
+    bool switchRelease(Inspection target, std::function<bool()> unchanged = {});
     Q_INVOKABLE void toggle();
     Q_INVOKABLE void remove();
     Q_INVOKABLE void restart();
@@ -98,6 +105,7 @@ public:
 
 signals:
     void changed();
+    void switched(QString error);
     void warningRequested(QString action, QString folder, QString strategy, bool automatic);
 
 private:
@@ -118,6 +126,7 @@ private:
     Connection &m_connection;
     ProcessController &m_process;
     Service::Backend &m_backend;
+    Inspection m_target;
     Service::Snapshot m_snapshot;
     QTimer m_timer;
     QFutureWatcher<Result> m_worker;
