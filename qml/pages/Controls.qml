@@ -202,7 +202,7 @@ Item {
             }
             Action {
                 text: Strings.readAgain
-                visible: !root.busy && ((!root.ready && root.version === "2.0.0") || root.model.message === "conflict")
+                visible: !root.busy && ((!root.ready && root.model.message !== "unsupported") || root.model.message === "conflict")
                 onClicked: root.model.reload()
             }
             Action {

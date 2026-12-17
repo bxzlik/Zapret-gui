@@ -33,6 +33,8 @@ struct Request {
     QString command;
     bool automatic = true;
     bool writableConfirmed = false;
+    QByteArray trustedDriver;
+    bool driverMismatch = false;
 };
 
 class Backend {

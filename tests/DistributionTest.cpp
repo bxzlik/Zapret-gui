@@ -6,6 +6,7 @@
 #include "core/ProcessController.h"
 #include "core/ServiceController.h"
 #include "platform/Instance.h"
+#include "platform/ProtectedDriverCache.h"
 #include "platform/DriverCleanup.h"
 #include "platform/Startup.h"
 #include "platform/ServiceFolder.h"
@@ -33,7 +34,14 @@ static const QStringList files{
 
 static QByteArray sample(const QString &name)
 {
-    return name == "service.bat" ? "set \"LOCAL_VERSION=2.0.0\"\r\n" : "fixture";
+    if (name == "service.bat")
+        return "set \"LOCAL_VERSION=2.0.0\"\r\n"
+               "set bin=winws2.exe\nset game=utils\\game_filter.enabled\nset ws=utils\\youtube_ws.enabled\n"
+               "set updates=utils\\check_updates.enabled\nset list=lists\\ipset-all.txt\n"
+               "set discord=ACTIVE_DISCORD_UDP.bin\nset games=ACTIVE_GAME_UDP.bin\n";
+    if (name.startsWith("general") && name.endsWith(".bat"))
+        return "start \"Test\" /min \"%BIN%winws2.exe\" --test";
+    return "fixture";
 }
 
 static void writeFile(const QString &path, const QByteArray &data)
@@ -44,13 +52,13 @@ static void writeFile(const QString &path, const QByteArray &data)
     QCOMPARE(file.write(data), data.size());
 }
 
-static QByteArray archive(const QStringList &names)
+static QByteArray archive(const QStringList &names, const QMap<QString, QByteArray> &overrides = {})
 {
     mz_zip_archive zip{};
     if (!mz_zip_writer_init_heap(&zip, 0, 0))
         return {};
     for (const auto &name : names) {
-        const auto data = sample(name.section('/', -1));
+        const auto data = overrides.value(name, sample(name.section('/', -1)));
         if (!mz_zip_writer_add_mem(&zip, name.toUtf8(), data.constData(), data.size(), MZ_DEFAULT_COMPRESSION)) {
             mz_zip_writer_end(&zip);
             return {};
@@ -72,6 +80,18 @@ static Release releaseFor(const QByteArray &data)
     r.digest = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
     return r;
 }
+
+struct TestCache final : DriverCache {
+    QMap<QString, QByteArray> hashes;
+    bool writable = true;
+    QByteArray read(const QString &version) const override { return hashes.value(version); }
+    bool save(const QString &version, const QByteArray &digest) override
+    {
+        if (writable)
+            hashes[version] = digest;
+        return writable;
+    }
+};
 
 // This target never links the Windows process backend.
 class FakeProcess final : public Run::Backend
@@ -272,8 +292,142 @@ private slots:
         QCOMPARE(Release::parse(json).error, "digest");
         json.replace("HASH", QByteArray(64, 'a'));
         QVERIFY(Release::parse(json).error.isEmpty());
+        auto tagged = json;
+        tagged.replace("\"tag_name\":\"2.0.0\"", "\"tag_name\":\"v2.0.0\"");
+        tagged.replace("/download/2.0.0/", "/download/v2.0.0/");
+        QVERIFY(Release::parse(tagged).error.isEmpty());
+        QCOMPARE(Release::parse(tagged).version, "2.0.0");
+        QCOMPARE(flowsealVersion("set LOCAL_VERSION=v2.1.0"), "2.1.0");
         json.replace("github.com", "example.org");
         QCOMPARE(Release::parse(json).error, "release");
+    }
+
+    void compatibleRelease()
+    {
+        const auto manager = sample("service.bat").replace("2.0.0", "3.1.12");
+        writeFile(folder + "/service.bat", manager);
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+        auto info = inspectFolder(folder, false);
+        QVERIFY(info.compatible());
+        QCOMPARE(info.compatibleStrategies.size(), 3);
+        QString latest;
+        QCOMPARE(Flowseal::checkVersion("3.1.12", info.version, latest), "current");
+        QCOMPARE(Flowseal::checkVersion("3.1.9", info.version, latest), "current");
+        QCOMPARE(Flowseal::checkVersion("3.1.13", info.version, latest), "newVersion");
+        QVERIFY(Flowseal::Settings::read(folder).error.isEmpty());
+
+        FakeProcess fake;
+        FakeService backend;
+        backend.snapshot = Service::Snapshot::fromConfig("running", Flowseal::servicePrefix(folder) + " --test",
+            true, "zapret", "general", true, "LocalSystem");
+        Connection c;
+        ProcessController process(c, fake);
+        ServiceController service(c, process, backend);
+        QTRY_VERIFY(service.fromBatch());
+        QCOMPARE(c.version(), "3.1.12");
+        QVERIFY(service.canRestart());
+        QCOMPARE(backend.calls.load(), 0);
+        service.restart();
+        QTRY_VERIFY(!service.busy());
+        QCOMPARE(backend.steps, QStringList({"stop", "start"}));
+        QCOMPARE(fake.attempts.load(), 0);
+
+        writeFile(folder + "/general.bat", "start \"Test\" /min \"%BIN%winws2.exe\" --new=%UnknownMode%");
+        info = inspectFolder(folder, false);
+        QVERIFY(!info.compatibleStrategies.contains("general.bat"));
+        QVERIFY(info.compatibleStrategies.contains("general (ALT2).bat"));
+        c.refresh();
+        QTRY_VERIFY(c.stage().isEmpty());
+        c.choose("general.bat");
+        QTRY_COMPARE(c.strategy(), "general.bat");
+        QVERIFY(!c.strategyCompatible());
+        QCOMPARE(c.compatibleStrategies().size(), 2);
+        QVERIFY(!service.canRestart());
+        QCOMPARE(backend.calls.load(), 2);
+        QString command;
+        QCOMPARE(Flowseal::serviceCommand({folder, "general.bat", info.executable}, info.fingerprint, command), "format");
+        writeFile(folder + "/service.bat", QByteArray(manager).replace("game_filter.enabled", "other.enabled"));
+        QVERIFY(!inspectFolder(folder, false).compatible());
+        QCOMPARE(Flowseal::Settings::read(folder).error, "unsupported");
+        QVERIFY(!releaseVersion("../2.1.0"));
+        QVERIFY(!releaseVersion("unknown"));
+    }
+
+    void verifiedDriver()
+    {
+        const QString version = "2.3.15";
+        const QByteArray manager = sample("service.bat").replace("2.0.0", version.toLatin1());
+        const QByteArray dll("changed release dll");
+        const auto hash = QCryptographicHash::hash(dll, QCryptographicHash::Sha256);
+        const QMap<QString, QByteArray> overrides{{"service.bat", manager}, {"bin/WinDivert.dll", dll}};
+        const auto zip = archive(files, overrides);
+        auto release = releaseFor(zip);
+        release.version = version;
+        QCOMPARE(release.verifiedDriver(zip), hash);
+        auto changed = zip;
+        changed[0] = 'X';
+        QVERIFY(release.verifiedDriver(changed).isEmpty());
+        release.version = "2.3.16";
+        QVERIFY(release.verifiedDriver(zip).isEmpty());
+        release.version = version;
+        for (auto names : {QStringList{"service.bat"}, QStringList{"service.bat", "other/bin/WinDivert.dll"},
+                           QStringList{"service.bat", "bin/WinDivert.dll", "bin/windivert.dll"}}) {
+            const auto bad = archive(names, overrides);
+            auto invalid = releaseFor(bad);
+            invalid.version = version;
+            QVERIFY(invalid.verifiedDriver(bad).isEmpty());
+        }
+
+        writeFile(folder + "/service.bat", manager);
+        writeFile(folder + "/bin/WinDivert.dll", dll);
+        auto info = inspectFolder(folder, false);
+        QCOMPARE(info.driverDigest, hash);
+        TestCache cache;
+        DriverTrust trust(&cache);
+        info.officialDigest = release.verifiedDriver(zip);
+        trust.select(info, false);
+        QCOMPARE(cache.read(version), hash);
+        QCOMPARE(trust.digest(), hash);
+        QVERIFY(cache.read("2.3.16").isEmpty());
+        info.driverDigest = QByteArray(32, 'x');
+        trust.select(info, true);
+        QCOMPARE(trust.status(), "driverMismatch");
+        QVERIFY(trust.digest().isEmpty());
+        QCOMPARE(cache.read(version), hash);
+        info.driverDigest = hash;
+        cache.writable = false;
+        trust.select(info, true);
+        QCOMPARE(trust.status(), "driverSession");
+        QCOMPARE(trust.digest(), hash);
+        trust.select({}, false);
+        QVERIFY(trust.digest().isEmpty());
+
+        // Reopening the version with a cache hit must not start a download.
+        Connection offline({}, &cache);
+        offline.check(QUrl::fromLocalFile(folder));
+        QTRY_VERIFY(offline.stage().isEmpty());
+        QCOMPARE(offline.trustedDriver(), hash);
+        QVERIFY(offline.driverStatus().isEmpty());
+        Service::Request removal{"remove", {}, {folder, "general.bat", info.executable}, info.fingerprint};
+        removal.trustedDriver = offline.trustedDriver();
+        const auto sys = folder + "/bin/WinDivert64.sys";
+        int calls = 0;
+        const Service::DriverProbe probe{[](const QString &) { return false; },
+            [&](const QByteArray &data) { ++calls; return data == dll; }};
+        removal.driverMismatch = true;
+        QVERIFY(!Service::canRemoveDriver(removal, sys, true, probe));
+        removal.driverMismatch = false;
+        QVERIFY(Service::canRemoveDriver(removal, sys, true, probe));
+        writeFile(folder + "/bin/WinDivert.dll", "replaced");
+        removal.fingerprint = inspectFolder(folder, false).fingerprint;
+        QVERIFY(!Service::canRemoveDriver(removal, sys, true, probe));
+        QCOMPARE(calls, 1);
+
+        ProtectedDriverCache unprotected(folder);
+        QVERIFY(!unprotected.save(version, hash));
+        QVERIFY(!unprotected.save("../invalid", hash));
+        QVERIFY(unprotected.read(version).isEmpty());
+        QVERIFY(!QFileInfo::exists(folder + "/ZapretGUI"));
     }
 
     void extract()
@@ -594,9 +748,9 @@ private slots:
     void flowsealController()
     {
         QString version;
-        QCOMPARE(Flowseal::checkVersion("2.0.0\r\n", version), "current");
-        QCOMPARE(Flowseal::checkVersion("2.0.10", version), "newVersion");
-        QCOMPARE(Flowseal::checkVersion("2.0.0-beta", version), "invalidDownload");
+        QCOMPARE(Flowseal::checkVersion("2.0.0\r\n", "2.0.0", version), "current");
+        QCOMPARE(Flowseal::checkVersion("2.0.10", "2.0.0", version), "newVersion");
+        QCOMPARE(Flowseal::checkVersion("2.0.0-beta", "2.0.0", version), "invalidDownload");
         FlowsealController model(folder + "/system/hosts");
         model.open(folder, "unknown");
         QCOMPARE(model.message(), "unsupported");
@@ -809,6 +963,7 @@ private slots:
             "--udp=%GameFilterUDP% --list=\"%LISTS%user.txt\" %YoutubeWSProfile%\r\n";
         writeFile(folder + "/general.bat", strategy);
         writeFile(folder + "/general (ALT2).bat", strategy + "\r\n");
+        writeFile(folder + "/general (ALT10).bat", "unrecognized command");
         writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
         writeFile(folder + "/utils/game_filter.enabled", "mode=tcp\ntcp=88\n");
         Connection c;
@@ -1099,9 +1254,9 @@ private slots:
     {
         const auto sys = folder + "/bin/WinDivert64.sys";
         const auto dll = folder + "/bin/WinDivert.dll";
-        // An unknown DLL with the correct length and a matching discovery
+        // An unknown DLL with a matching discovery
         // fingerprint is still untrusted. Neither probe may be called.
-        writeFile(dll, QByteArray(47616, 'x'));
+        writeFile(dll, QByteArray(4096, 'x'));
         Service::Request request{"remove", {}, {folder, "general.bat", "bin/winws2.exe"},
                                  inspectFolder(folder, false).fingerprint};
         QVERIFY(!request.fingerprint.isEmpty());
@@ -1284,7 +1439,7 @@ private slots:
         QSettings settings;
         settings.setValue("Interface/appearance", theme);
         settings.setValue("Interface/language", language);
-        writeFile(folder + "/service.bat", "set LOCAL_VERSION=2.0.0\n"
+        writeFile(folder + "/service.bat", sample("service.bat") +
             "call :youtube_ws_mode ws-disorder2 \"test\" \"\"\n"
             "set \"YoutubeWSOptions=--test\"\nset \"YoutubeWSProfile=--test=%YoutubeWSActions%\"\n");
         for (int i = 11; i <= 30; ++i)
@@ -1708,7 +1863,8 @@ private slots:
     {
         if (!qEnvironmentVariableIsSet("ZAPRET_TEST_GITHUB"))
             QSKIP("Opt in to the live release check with ZAPRET_TEST_GITHUB");
-        Connection c(temp.filePath("download"));
+        TestCache cache;
+        Connection c(temp.filePath("download"), &cache);
         c.download();
         c.cancel();
         QTRY_COMPARE(c.message(), "cancelled");
@@ -1719,21 +1875,35 @@ private slots:
         QVERIFY(!c.strategies().isEmpty());
         QCOMPARE(c.progress(), 100);
         QVERIFY(QFileInfo::exists(c.folder() + "/service.bat"));
+        QCOMPARE(c.trustedDriver().size(), 32);
+        QCOMPARE(cache.read(c.version()), c.trustedDriver());
+        // A mismatching local DLL must trigger the matching tag, never latest.
+        auto local = inspectFolder(c.folder(), false);
+        local.driverDigest = QByteArray(32, 'x');
+        DriverTrust trust(&cache);
+        trust.select(local, false);
+        QCOMPARE(trust.status(), "driverChecking");
+        QTRY_VERIFY_WITH_TIMEOUT(trust.status() != "driverChecking", 90000);
+        QCOMPARE(trust.status(), "driverMismatch");
+        QVERIFY(trust.digest().isEmpty());
+        QCOMPARE(cache.read(c.version()), c.trustedDriver());
         c.choose(c.strategies().first());
         QTRY_VERIFY(c.stage().isEmpty());
         Connection reopened;
         QTRY_VERIFY(reopened.stage().isEmpty());
         QCOMPARE(reopened.strategy(), c.strategies().first());
-        if (c.version() == "2.0.0") {
+        QVERIFY(c.compatible());
+        {
             // Exercise the real DLL hash on isolated download data only.
             // No library is loaded and neither probe talks to Windows services.
             const auto sys = c.folder() + "/bin/WinDivert64.sys";
             Service::Request removal{"remove", {}, {c.folder(), c.strategy(), c.executable()}, c.fingerprint()};
+            removal.trustedDriver = c.trustedDriver();
             bool idle = true;
             int installed = 0, copies = 0;
             const Service::DriverProbe probe{
                 [&](const QString &) { ++installed; return false; },
-                [&](const QByteArray &bytes) { ++copies; return idle && bytes.size() == 47616; }
+                [&](const QByteArray &bytes) { ++copies; return idle && !bytes.isEmpty(); }
             };
             QVERIFY(Service::canRemoveDriver(removal, sys, true, probe));
             idle = false;

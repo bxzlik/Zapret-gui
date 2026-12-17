@@ -58,7 +58,7 @@ QtObject {
     readonly property string selectBat: ru ? "Выберите стратегию" : "Choose a strategy"
     readonly property string pathHint: ru ? "Кириллица и спецсимволы в пути могут мешать запуску BAT." : "Non-ASCII and special characters in the path can prevent BAT files from running."
     readonly property var messages: ({
-        unrecognizedService: ru ? "Проверьте папку службы, версию Flowseal 2.0.0 и наличие выбранного BAT." : "Check the service folder, Flowseal 2.0.0 version and selected BAT file.",
+        unrecognizedService: ru ? "Проверьте папку службы, формат service.bat и выбранную стратегию." : "Check the service folder, service.bat format and selected strategy.",
         checking: ru ? "Проверяем папку…" : "Checking folder…",
         query: ru ? "Ищем релиз Flowseal…" : "Looking up the Flowseal release…",
         download: ru ? "Скачиваем Zapret" : "Downloading Zapret",
@@ -164,6 +164,10 @@ QtObject {
         auto: ru ? "Включить автозапуск" : "Enable autostart"
     })
     readonly property var serviceText: ({
+        driverChecking: ru ? "Сверяем WinDivert.dll с релизом на GitHub…" : "Checking WinDivert.dll against the GitHub release…",
+        driverUnverified: ru ? "Не удалось проверить WinDivert.dll. Повторите проверку при доступе к GitHub." : "Could not verify WinDivert.dll. Check again when GitHub is available.",
+        driverMismatch: ru ? "WinDivert.dll не подтверждена официальным архивом." : "The official archive did not verify WinDivert.dll.",
+        driverSession: ru ? "Хеш WinDivert.dll проверен, но сохранить его для работы без сети не удалось." : "WinDivert.dll verified, but its hash could not be saved for offline use.",
         checking: states.Detecting,
         missing: ru ? "Не установлена" : "Not installed",
         stopped: ru ? "Остановлена" : "Stopped",
@@ -171,12 +175,12 @@ QtObject {
         pending: ru ? "Переходное состояние" : "Changing state",
         otherRunning: states.otherRunning,
         otherStopped: states.otherStopped,
-        unsupported: ru ? "Для установки нужна сборка Flowseal 2.0.0." : "Installation requires Flowseal 2.0.0.",
+        unsupported: ru ? "Не распознан формат service.bat или стратегий winws2." : "Unrecognized service.bat or winws2 strategy format.",
         driverKept: ru ? "Служба Zapret удалена. WinDivert занят или его безопасное отключение не подтверждено." : "Zapret service removed. WinDivert is in use or its safe removal could not be verified.",
         cleanup: ru ? "Запуск не удался. Проверьте состояние службы и удалите её вручную." : "Startup failed. Check the service status and remove it manually.",
         changed: ru ? "Сборка изменилась. Проверьте папку на главной." : "Release changed. Check the folder on Home.",
         unsafe: ru ? "Не удалось проверить папку. Выберите доступную локальную папку без ссылок и перенаправлений." : "Folder verification failed. Choose an accessible local folder without links or redirects.",
-        format: ru ? "Не удалось прочитать параметры стратегии Flowseal 2.0.0." : "Could not read the Flowseal 2.0.0 strategy settings.",
+        format: ru ? "Не удалось прочитать параметры стратегии Flowseal." : "Could not read the Flowseal strategy settings.",
         denied: ru ? "Windows отказала в доступе к службе." : "Windows denied access to the service.",
         failed: ru ? "Ошибка службы Windows. Проверьте журнал событий." : "Windows service error. Check Event Viewer.",
         lists: ru ? "Не удалось подготовить пользовательские списки." : "Could not prepare user lists.",
@@ -206,7 +210,7 @@ QtObject {
                                           : "These changes affect the entire system. Review the addresses before saving. Skipped entries for existing domains — %1."
     readonly property string restoreHosts: ru ? "Восстановить блок hosts" : "Restore hosts block"
     readonly property var controlMessages: ({
-        unsupported: ru ? "Настройки доступны только для Flowseal 2.0.0." : "Settings are available for Flowseal 2.0.0 only.",
+        unsupported: ru ? "Не распознан формат настроек Flowseal." : "Unrecognized Flowseal settings format.",
         format: ru ? "Неизвестный формат настроек Game Filter или YouTube WS." : "Unrecognized Game Filter or YouTube WS settings.",
         ports: ru ? "Проверьте диапазоны портов." : "Check the port ranges.",
         missingIPSet: ru ? "Нет сохранённого IPSet. Загрузите список в «Обновлениях»." : "No IPSet backup. Download the list in Updates.",
@@ -251,8 +255,8 @@ QtObject {
                          : "Check HTTP, TLS 1.2, TLS 1.3 and ping for 16 Flowseal 2.0.0 targets.",
         dpiHint: ru ? "Сначала загрузим адреса с hyperion-cs.github.io. Для теста нужен IPSet «Любой»."
                     : "First fetch targets from hyperion-cs.github.io. DPI requires IPSet set to Any.",
-        unsupported: ru ? "Для тестов подключите Flowseal 2.0.0 и выберите стратегию на главной."
-                        : "Connect Flowseal 2.0.0 and select a strategy on Home to run tests.",
+        unsupported: ru ? "Для тестов подключите совместимую сборку Flowseal и выберите стратегию на главной."
+                        : "Connect a compatible Flowseal build and select a strategy on Home to run tests.",
         installed: ru ? "Тесты доступны только при отсутствии службы Zapret." : "Tests require that the Zapret service is not installed.",
         idle: ru ? "Для теста нужен остановленный Zapret. Проверьте состояние в обзоре."
                  : "Zapret must be off. Check its status in Overview.",

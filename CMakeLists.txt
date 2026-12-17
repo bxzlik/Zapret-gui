@@ -36,6 +36,9 @@ add_library(distribution STATIC
     src/core/ListEditor.cpp
     src/zapret/Inspection.cpp
     src/updates/Release.cpp
+    src/updates/ReleaseDownload.cpp
+    src/updates/DriverTrust.cpp
+    src/platform/ProtectedDriverCache.cpp
     src/core/Connection.cpp
     src/core/ProcessController.cpp
 )

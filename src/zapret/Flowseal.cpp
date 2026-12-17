@@ -88,7 +88,7 @@ Settings Settings::read(const QString &folder)
         s.error = ListFiles::read(s.root + name, s.files[name]);
         if (!s.error.isEmpty())
             return s;
-        if (name == "service.bat" && flowsealVersion(s.files[name].value_or("")) != "2.0.0") {
+        if (name == "service.bat" && !compatibleManager(s.files[name].value_or(""))) {
             s.error = "unsupported";
             return s;
         }
@@ -221,13 +221,12 @@ QString Preview::apply() const
     return ListFiles::save(path, original, replacement);
 }
 
-QString checkVersion(const QByteArray &download, QString &version)
+QString checkVersion(const QByteArray &download, const QString &installed, QString &version)
 {
-    static const QRegularExpression pattern(R"(^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z)");
     const auto text = QString::fromUtf8(download).trimmed();
-    if (!pattern.match(text).hasMatch())
+    if (!releaseVersion(text) || !releaseVersion(installed))
         return "invalidDownload";
     version = text;
-    return QVersionNumber::fromString(text) > QVersionNumber(2, 0, 0) ? "newVersion" : "current";
+    return QVersionNumber::fromString(text) > QVersionNumber::fromString(installed) ? "newVersion" : "current";
 }
 } // namespace Flowseal

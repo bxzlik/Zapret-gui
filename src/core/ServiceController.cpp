@@ -190,7 +190,7 @@ QString ServiceController::state() const
 {
     if ((m_snapshot.state == "running" || m_snapshot.state == "stopped")
         && (!m_snapshot.belongsTo(m_connection.folder())
-            || (m_snapshot.flowseal && (!supported() || !m_connection.strategies().contains(strategy())))))
+            || (m_snapshot.flowseal && (!supported() || !m_connection.supports(strategy())))))
         return m_snapshot.state == "running" ? "otherRunning" : "otherStopped";
     return m_snapshot.state;
 }
@@ -224,19 +224,18 @@ bool ServiceController::idle() const
 
 bool ServiceController::supported() const
 {
-    return m_connection.version() == "2.0.0" && m_connection.executable() == "bin/winws2.exe";
+    return m_connection.compatible();
 }
 
 bool ServiceController::canToggle() const
 {
     return idle() && (running() || ((state() == "missing" || state() == "stopped")
-        && supported() && m_process.readyToStart()));
+        && m_connection.strategyCompatible() && m_process.readyToStart()));
 }
 
 bool ServiceController::canRestart() const
 {
-    return idle() && running() && supported() && !m_connection.strategy().isEmpty()
-        && m_connection.strategies().contains(strategy());
+    return idle() && running() && m_connection.strategyCompatible() && m_connection.supports(strategy());
 }
 
 bool ServiceController::canConfigure() const
@@ -305,6 +304,10 @@ void ServiceController::execute(const QString &action, const QString &choice)
     if (action == "auto") {
         request.target.strategy = m_snapshot.strategy;
         request.automatic = true;
+    }
+    if (action == "remove") {
+        request.trustedDriver = m_connection.trustedDriver();
+        request.driverMismatch = m_connection.driverStatus() == "driverMismatch";
     }
     m_action = action;
     m_message.clear();

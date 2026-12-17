@@ -1,4 +1,5 @@
 #include "Inspection.h"
+#include "ServiceCommand.h"
 
 #include <QCollator>
 #include <QCryptographicHash>
@@ -14,10 +15,30 @@ Inspection Inspection::failure(const QString &code, const QString &detail)
     return result;
 }
 
+bool releaseVersion(const QString &version)
+{
+    static const QRegularExpression pattern(R"(^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z)");
+    return pattern.match(version).hasMatch();
+}
+
+bool compatibleManager(const QByteArray &script)
+{
+    if (!releaseVersion(flowsealVersion(script)))
+        return false;
+    // The manager must still describe the file layout used by Settings.
+    const auto manager = script.toLower().replace('/', '\\');
+    for (const auto *token : {"winws2.exe", "utils\\game_filter.enabled", "utils\\youtube_ws.enabled",
+                              "utils\\check_updates.enabled", "lists\\ipset-all.txt",
+                              "active_discord_udp.bin", "active_game_udp.bin"})
+        if (!manager.contains(token))
+            return false;
+    return true;
+}
+
 QString flowsealVersion(const QByteArray &script)
 {
     static const QRegularExpression version(
-        R"re(^[ \t]*@?set[ \t]+"?LOCAL_VERSION[ \t]*=[ \t]*"?([0-9][0-9a-z._+-]{0,30})"?[ \t]*\r?$)re",
+        R"re(^[ \t]*@?set[ \t]+"?LOCAL_VERSION[ \t]*=[ \t]*"?v?([0-9][0-9a-z._+-]{0,30})"?[ \t]*\r?$)re",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
     return version.match(QString::fromUtf8(script)).captured(1);
 }
@@ -88,6 +109,7 @@ Inspection inspectFolder(const QString &path, const std::atomic_bool &cancelled)
     });
 
     // A changed script or executable invalidates the remembered choice. Lists are editable.
+    bool manager = false;
     QCryptographicHash hash(QCryptographicHash::Sha256);
     qint64 budget = 64 * 1024 * 1024;
     for (const QString &file : required + result.strategies) {
@@ -107,8 +129,15 @@ Inspection inspectFolder(const QString &path, const std::atomic_bool &cancelled)
         const auto data = input.read(size);
         if (data.size() != size || !input.atEnd())
             return Inspection::failure("read", file);
-        if (file == "service.bat")
+        if (file == "service.bat") {
             result.version = flowsealVersion(data);
+            manager = compatibleManager(data) && result.executable == "bin/winws2.exe";
+        } else if (file == "bin/WinDivert.dll") {
+            result.driverDigest = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+        } else if (manager && file.endsWith(".bat", Qt::CaseInsensitive)
+                   && !Flowseal::strategyArguments(data).isEmpty()) {
+            result.compatibleStrategies << file;
+        }
         hash.addData(data);
     }
     result.fingerprint = QString::fromLatin1(hash.result().toHex());

@@ -84,8 +84,8 @@ void DiagnosticsController::refresh()
 
 bool DiagnosticsController::available() const
 {
-    return m_service.state() == "missing" && !m_service.busy() && m_connection.version() == "2.0.0"
-        && m_connection.executable() == "bin/winws2.exe" && m_process.readyToStart();
+    return m_service.state() == "missing" && !m_service.busy()
+        && m_connection.strategyCompatible() && m_process.readyToStart();
 }
 
 void DiagnosticsController::prepare(bool all, bool dpi)
@@ -97,7 +97,7 @@ void DiagnosticsController::prepare(bool all, bool dpi)
     m_scores.clear();
     m_stage = "preparing";
     m_plan = {m_connection.folder(), m_connection.fingerprint(),
-              all ? m_connection.strategies() : QStringList{m_connection.strategy()}, dpi};
+              all ? m_connection.compatibleStrategies() : QStringList{m_connection.strategy()}, dpi};
     m_prepare.setFuture(QtConcurrent::run([this, plan = m_plan] {
         return Diagnostics::prepare(plan, m_tools, m_cancel);
     }));

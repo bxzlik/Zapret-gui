@@ -31,5 +31,5 @@ struct Preview {
     QString apply() const;
 };
 
-QString checkVersion(const QByteArray &download, QString &version);
+QString checkVersion(const QByteArray &download, const QString &installed, QString &version);
 } // namespace Flowseal

@@ -17,13 +17,18 @@ Release Release::parse(const QByteArray &json)
     const QString tag = root["tag_name"].toString();
     Release result;
     result.error = "release";
-    if (!QRegularExpression(R"(^v?[0-9][0-9A-Za-z._-]{0,60}$)").match(tag).hasMatch())
+    result.version = tag.startsWith('v') ? tag.mid(1) : tag;
+    if (!releaseVersion(result.version) || root["draft"].toBool())
         return result;
-    const auto name = "zapret-discord-youtube-" + tag + ".zip";
-    const auto url = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/" + tag + "/" + name;
+    const auto prefix = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/" + tag + "/";
     for (const auto &entry : root["assets"].toArray()) {
         const auto asset = entry.toObject();
-        if (asset["name"].toString() != name || asset["browser_download_url"].toString() != url)
+        const auto name = asset["name"].toString();
+        if (name != "zapret-discord-youtube-" + tag + ".zip"
+            && name != "zapret-discord-youtube-" + result.version + ".zip")
+            continue;
+        const auto url = prefix + name;
+        if (asset["browser_download_url"].toString() != url)
             continue;
         result.size = asset["size"].toInteger();
         if (result.size <= 0 || result.size > maxSize) {
@@ -31,7 +36,7 @@ Release Release::parse(const QByteArray &json)
             return result;
         }
         const auto digest = asset["digest"].toString();
-        if (!QRegularExpression("^sha256:[a-fA-F0-9]{64}$").match(digest).hasMatch()) {
+        if (!QRegularExpression("^sha256:[a-fA-F0-9]{64}\\z").match(digest).hasMatch()) {
             result.error = "digest";
             return result;
         }
@@ -65,6 +70,57 @@ static size_t writeChunk(void *opaque, mz_uint64 offset, const void *data, size_
     if (out.cancelled || offset > out.size || count > out.size - offset)
         return 0;
     return out.file.write(static_cast<const char *>(data), count) == qint64(count) ? count : 0;
+}
+
+// Read the trust anchor from the authenticated ZIP in memory. An unpacked
+// directory, even one we just created, is never a source of trusted hashes.
+QByteArray Release::verifiedDriver(const QByteArray &data) const
+{
+    if (!error.isEmpty() || !releaseVersion(version) || size <= 0 || size > maxSize
+        || data.size() != size || QCryptographicHash::hash(data, QCryptographicHash::Sha256) != digest)
+        return {};
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_mem(&zip, data.constData(), data.size(), 0))
+        return {};
+    const auto end = qScopeGuard([&] { mz_zip_reader_end(&zip); });
+    const auto count = mz_zip_reader_get_num_files(&zip);
+    if (!count || count > 2048)
+        return {};
+    QString prefix;
+    bool manager = false;
+    QByteArray hash;
+    for (mz_uint i = 0; i < count; ++i) {
+        mz_zip_archive_file_stat stat{};
+        if (!mz_zip_reader_file_stat(&zip, i, &stat))
+            return {};
+        const QByteArray raw(stat.m_filename);
+        if (raw.size() > 200 || mz_zip_reader_get_filename(&zip, i, nullptr, 0) != raw.size() + 1)
+            return {};
+        const auto name = QString::fromLatin1(raw).replace('\\', '/').toLower();
+        const bool script = name.section('/', -1) == "service.bat";
+        const QString suffix = script ? "service.bat" : "bin/windivert.dll";
+        if (name != suffix && !name.endsWith("/" + suffix))
+            continue;
+        const auto parent = name.chopped(suffix.size());
+        const auto type = (stat.m_external_attr >> 16) & 0170000;
+        if ((!parent.isEmpty() && !safeName(parent.chopped(1))) || ((manager || !hash.isEmpty()) && prefix != parent)
+            || stat.m_is_directory || stat.m_is_encrypted || !stat.m_is_supported || (type && type != 0100000)
+            || (stat.m_external_attr & 0x400) || !stat.m_uncomp_size
+            || stat.m_uncomp_size > (script ? 1 : 8) * 1024 * 1024 || (script ? manager : !hash.isEmpty()))
+            return {};
+        prefix = parent;
+        QByteArray contents(qsizetype(stat.m_uncomp_size), Qt::Uninitialized);
+        if (!mz_zip_reader_extract_to_mem(&zip, i, contents.data(), contents.size(), 0))
+            return {};
+        if (script) {
+            if (flowsealVersion(contents) != version || !compatibleManager(contents))
+                return {};
+            manager = true;
+        } else {
+            hash = QCryptographicHash::hash(contents, QCryptographicHash::Sha256);
+        }
+    }
+    return manager ? hash : QByteArray();
 }
 
 Inspection Release::unpack(const QByteArray &data, const QString &base, const std::atomic_bool &cancelled) const

@@ -1,5 +1,6 @@
 #include "FlowsealController.h"
 #include "WatchPaths.h"
+#include "zapret/Inspection.h"
 
 #include <QDir>
 #include <QNetworkReply>
@@ -25,7 +26,7 @@ FlowsealController::FlowsealController(const QString &hostsPath) : m_hostsPath(h
 void FlowsealController::open(const QString &folder, const QString &version)
 {
     close();
-    if (version != "2.0.0" || folder.isEmpty()) {
+    if (!releaseVersion(version) || folder.isEmpty()) {
         m_message = "unsupported";
         emit changed();
         return;
@@ -194,7 +195,7 @@ void FlowsealController::request(const QString &kind)
                  || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
             result.message = "network";
         else if (kind == "version")
-            result.message = Flowseal::checkVersion(*body, m_latest);
+            result.message = Flowseal::checkVersion(*body, flowsealVersion(m_settings.files.value("service.bat").value_or("")), m_latest);
         else {
             prepare(kind, *body);
             return;

@@ -18,21 +18,25 @@ bool canRemoveDriver(const Request &request, const QString &driverPath, bool run
         return false;
     if (!running)
         return true;
+    if (request.driverMismatch)
+        return false;
     const auto library = QDir(folder).filePath("bin/WinDivert.dll");
     if (access == FolderAccess::Protected)
         return probe.installed(library);
 
-    // Flowseal 2.0.0 x64, bin/WinDivert.dll from the SHA-256 verified release ZIP.
-    // The fingerprint alone cannot establish trust on first discovery. Never
-    // reopen the writable path for loading, even after verifying its contents.
+    // Only the official digest selected for this connection authorizes a
+    // copy. Never load from a writable path or contact GitHub at shutdown.
+    if (request.trustedDriver.size() != 32)
+        return false;
     QFile source(library);
-    constexpr qint64 size = 47616;
-    if (!source.open(QIODevice::ReadOnly) || source.size() != size)
+    if (!source.open(QIODevice::ReadOnly))
+        return false;
+    const auto size = source.size();
+    if (size <= 0 || size > 8 * 1024 * 1024)
         return false;
     const auto bytes = source.read(size);
     if (bytes.size() != size || !source.atEnd()
-        || QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()
-            != "16abd6a029e65557c6a309bea7b13bf81fff4e193567582e1cddbf6719f323e0")
+        || QCryptographicHash::hash(bytes, QCryptographicHash::Sha256) != request.trustedDriver)
         return false;
     return probe.copy(bytes);
 }

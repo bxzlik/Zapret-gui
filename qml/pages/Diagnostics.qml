@@ -34,7 +34,7 @@ SettingsScroll {
     readonly property bool testing: stage === "running" || stage === "stopping"
     readonly property var scores: model.scores
     readonly property var last: scores.length ? scores[scores.length - 1] : null
-    readonly property string reason: connection.version !== "2.0.0" || !connection.strategy ? t.unsupported
+    readonly property string reason: !connection.strategyCompatible ? t.unsupported
             : service.state !== "missing" ? (service.state === "checking" ? Strings.states.Detecting
             : ["denied", "failed"].includes(service.state) ? Strings.serviceText[service.state] : t.installed)
             : !process.readyToStart ? t.idle : ""
@@ -150,7 +150,7 @@ SettingsScroll {
             spacing: 16
             SettingsGroup {
                 visible: !root.stage && (!root.scores.length || root.configuring)
-                title: "Flowseal 2.0.0"
+                title: "Flowseal  ·  " + (connection.version || Strings.unknown)
                 compact: true
                 SettingRow {
                     title: root.t.type

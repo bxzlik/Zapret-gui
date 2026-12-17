@@ -7,6 +7,7 @@
 #include "platform/WindowsProcess.h"
 #include "platform/WindowsService.h"
 #include "platform/Instance.h"
+#include "platform/ProtectedDriverCache.h"
 #include "platform/Startup.h"
 
 #include <QApplication>
@@ -62,12 +63,13 @@ int main(int argc, char *argv[])
 
     Platform platform;
     PWSTR programs = nullptr;
-    QString releases;
+    QString programFiles;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programs))) {
-        releases = QDir::fromNativeSeparators(QString::fromWCharArray(programs)) + "/ZapretGUI/releases";
+        programFiles = QDir::fromNativeSeparators(QString::fromWCharArray(programs));
         CoTaskMemFree(programs);
     }
-    Connection connection(releases);
+    ProtectedDriverCache driverCache(programFiles);
+    Connection connection(programFiles.isEmpty() ? QString() : programFiles + "/ZapretGUI/releases", &driverCache);
     wchar_t system[MAX_PATH]{};
     const auto length = GetSystemDirectoryW(system, MAX_PATH);
     FlowsealController controls(length && length < MAX_PATH

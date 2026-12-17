@@ -64,11 +64,11 @@ static QString verify(const Plan &plan, const std::atomic_bool &cancel)
     const auto release = inspectFolder(plan.folder, cancel);
     if (cancel)
         return "cancelled";
-    if (!release.error.isEmpty() || release.version != "2.0.0" || release.executable != "bin/winws2.exe"
+    if (!release.compatible()
         || release.fingerprint != plan.fingerprint)
         return "changed";
     for (const auto &bat : plan.strategies) {
-        if (!release.strategies.contains(bat) || !Run::Target{plan.folder, bat, release.executable}.valid())
+        if (!release.compatibleStrategies.contains(bat) || !Run::Target{plan.folder, bat, release.executable}.valid())
             return "InvalidPath";
     }
     // Never switch IPSet or attempt to restore somebody else's backup.

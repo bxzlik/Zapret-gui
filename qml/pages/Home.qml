@@ -19,7 +19,9 @@ Item {
         if (connection.message)
             return Strings.messages[connection.message] + (connection.detail ? " — " + connection.detail : "")
         if (["denied", "failed", "deleting"].includes(service.state)) return Strings.serviceText[service.state]
-        if (connected && connection.version !== "2.0.0") return Strings.serviceText.unsupported
+        if (connected && !connection.compatible) return Strings.serviceText.unsupported
+        if (connection.strategy && !connection.strategyCompatible) return Strings.serviceText.format
+        if (connection.driverStatus && !service.busy) return Strings.serviceText[connection.driverStatus]
         if (service.running && !connection.strategy) return Strings.messages.changed
         return Strings.runHints[service.status] || (warning && !process.locked ? Strings.pathHint : "")
     }
@@ -200,7 +202,8 @@ Item {
             }
             Action {
                 objectName: "refresh"
-                visible: home.hasPath && (!service.running || !service.canRestart || service.message === "changed")
+                visible: home.hasPath && (!service.running || !service.canRestart || service.message === "changed"
+                                         || (connection.driverStatus !== "" && connection.driverStatus !== "driverChecking"))
                 text: Strings.refresh
                 onClicked: {
                     connection.refresh()

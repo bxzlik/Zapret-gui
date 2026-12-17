@@ -48,26 +48,14 @@ static bool youtubeOptions(const QString &script, int mode, QString &options, QS
     return true;
 }
 
-QString serviceCommand(const Run::Target &target, const QString &fingerprint, QString &command)
+QString strategyArguments(const QByteArray &bat)
 {
-    command.clear();
-    if (!target.valid() || target.executable != "bin/winws2.exe")
-        return "format";
-    const auto release = inspectFolder(target.folder, std::atomic_bool{false});
-    if (release.version != "2.0.0" || release.fingerprint != fingerprint
-        || !release.strategies.contains(target.strategy))
-        return "changed";
-
-    const auto settings = Settings::read(target.folder);
-    ListFiles::Snapshot bat;
-    if (!settings.error.isEmpty() || !ListFiles::read(settings.root + target.strategy, bat).isEmpty() || !bat)
-        return "format";
     static const QRegularExpression start(
         R"re(^start\s+(?:"[^"]*"\s+)?(?:/min\s+)?"%BIN%winws2\.exe"\s+(.+)$)re",
         QRegularExpression::CaseInsensitiveOption);
     QStringList parts;
     bool complete = false;
-    for (const auto &raw : QString::fromUtf8(*bat).split('\n')) {
+    for (const auto &raw : QString::fromUtf8(bat).split('\n')) {
         auto line = raw.trimmed();
         if (line.isEmpty())
             continue;
@@ -78,13 +66,41 @@ QString serviceCommand(const Run::Target &target, const QString &fingerprint, QS
             line = match.captured(1);
         } else if (complete) {
             if (start.match(line).hasMatch())
-                return "format";
+                return {};
             continue;
         }
         complete = !line.endsWith('^');
         parts << (complete ? line : line.chopped(1).trimmed());
     }
     if (!complete || parts.isEmpty())
+        return {};
+    auto args = parts.join(' ');
+    auto literal = args;
+    for (const auto *variable : {"%BIN%", "%LISTS%", "%LUA%", "%GameFilterTCP%", "%GameFilterUDP%",
+                                 "%GameFilter%", "%YoutubeWSOptions%", "%YoutubeWSProfile%"})
+        literal.remove(QLatin1String(variable));
+    static const QRegularExpression invalid(R"([%&|<>^\x00-\x1f\x{fffd}])");
+    if (!args.startsWith("--") || args.size() > 32000 || literal.contains(invalid) || args.count('"') % 2)
+        return {};
+    return args;
+}
+
+QString serviceCommand(const Run::Target &target, const QString &fingerprint, QString &command)
+{
+    command.clear();
+    if (!target.valid() || target.executable != "bin/winws2.exe")
+        return "format";
+    const auto release = inspectFolder(target.folder, std::atomic_bool{false});
+    if (!release.error.isEmpty() || release.fingerprint != fingerprint
+        || !release.strategies.contains(target.strategy))
+        return "changed";
+
+    const auto settings = Settings::read(target.folder);
+    ListFiles::Snapshot bat;
+    if (!settings.error.isEmpty() || !ListFiles::read(settings.root + target.strategy, bat).isEmpty() || !bat)
+        return "format";
+    auto args = strategyArguments(*bat);
+    if (args.isEmpty())
         return "format";
     QString options, profile;
     if (!youtubeOptions(QString::fromUtf8(*settings.files.value("service.bat")),
@@ -93,7 +109,6 @@ QString serviceCommand(const Run::Target &target, const QString &fingerprint, QS
     const auto game = settings.values["game"].toInt();
     const QString tcp = game == 1 || game == 2 ? settings.values["tcp"].toString() : "12";
     const QString udp = game == 1 || game == 3 ? settings.values["udp"].toString() : "12";
-    auto args = parts.join(' ');
     args.replace("%BIN%", ".\\").replace("%LISTS%", "..\\lists\\").replace("%LUA%", "..\\lua\\")
         .replace("%GameFilterTCP%", tcp).replace("%GameFilterUDP%", udp)
         .replace("%GameFilter%", game == 3 ? udp : tcp)
