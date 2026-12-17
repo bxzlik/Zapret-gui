@@ -41,6 +41,16 @@ QString failure(DWORD code = GetLastError())
         return "denied";
     if (code == ERROR_SERVICE_MARKED_FOR_DELETE)
         return "deleting";
+    if (code == ERROR_SERVICE_DISABLED)
+        return "serviceDisabled";
+    if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
+        return "serviceFile";
+    if (code == ERROR_SERVICE_REQUEST_TIMEOUT)
+        return "timeout";
+    if (code == ERROR_BAD_EXE_FORMAT)
+        return "serviceBinary";
+    if (code == ERROR_SERVICE_DEPENDENCY_FAIL)
+        return "serviceDependency";
     return "failed";
 }
 
@@ -79,7 +89,7 @@ QString waitFor(SC_HANDLE handle, DWORD expected)
         if (status.dwCurrentState == expected)
             return {};
         if (expected == SERVICE_RUNNING && status.dwCurrentState == SERVICE_STOPPED)
-            return "failed";
+            return status.dwWin32ExitCode == ERROR_SUCCESS ? "serviceExited" : failure(status.dwWin32ExitCode);
         Sleep(150);
     }
     return "timeout";

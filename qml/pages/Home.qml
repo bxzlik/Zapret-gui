@@ -11,11 +11,13 @@ Item {
     readonly property bool busy: connection.stage !== "" && !process.locked
     readonly property bool showPower: (connected || service.installed) && !busy
     readonly property bool canChoose: !process.locked && !service.busy && connected
+                                      && !(service.running && connection.launchBlocked)
     readonly property string selected: service.running ? service.strategy : connection.strategy
     readonly property bool hasPath: connection.folder !== ""
     readonly property bool warning: connected && /[^\x20-\x7e]|[!%&^()]/.test(connection.folder)
     readonly property string feedback: {
-        if (service.message) return Strings.serviceText[service.message] || Strings.messages[service.message] || ""
+        if (service.message) return Strings.serviceFeedback(service)
+        if (connection.launchBlocked) return Strings.serviceText[connection.driverStatus]
         if (connection.message)
             return Strings.messages[connection.message] + (connection.detail ? " — " + connection.detail : "")
         if (["denied", "failed", "deleting"].includes(service.state)) return Strings.serviceText[service.state]
@@ -23,6 +25,7 @@ Item {
         if (connection.strategy && !connection.strategyCompatible) return Strings.serviceText.format
         if (connection.driverStatus && !service.busy) return Strings.serviceText[connection.driverStatus]
         if (service.running && !connection.strategy) return Strings.messages.changed
+        if (service.restartPending) return Strings.listMessages.restart
         return Strings.runHints[service.status] || (warning && !process.locked ? Strings.pathHint : "")
     }
 

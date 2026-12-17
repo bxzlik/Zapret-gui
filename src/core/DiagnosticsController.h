@@ -33,6 +33,7 @@ public:
     QVariantList scores() const { return m_scores; }
     QVariantList events() const { return m_events; }
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void invalidateResults();
     Q_INVOKABLE void prepare(bool all, bool dpi);
     Q_INVOKABLE void confirm();
     Q_INVOKABLE void cancel();
@@ -53,14 +54,18 @@ private:
     ServiceController &m_service;
     Run::Backend &m_engine;
     const Diagnostics::Backend &m_tools;
-    QFutureWatcher<QVariantMap> m_scan;
+    struct Scan { QVariantMap system; QByteArray inputs; };
+    struct RunResult { QString code; QByteArray inputs; };
+    QFutureWatcher<Scan> m_scan;
     QFutureWatcher<Diagnostics::Plan> m_prepare;
-    QFutureWatcher<QString> m_run;
+    QFutureWatcher<RunResult> m_run;
+    QByteArray m_inputs;
     std::atomic_bool m_cancel{false};
     Diagnostics::Plan m_plan;
     QString m_stage, m_message;
     QVariantMap m_system;
     QVariantList m_scores, m_events;
     bool m_scanning = false;
+    bool m_compareScan = false;
     QString m_scanFolder, m_scanFingerprint;
 };

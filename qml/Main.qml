@@ -53,7 +53,7 @@ Window {
     readonly property bool editing: page === 1 && connected && connection.stage === ""
                                     && !process.locked
     property bool allowClose: false
-    property bool restartPending: false
+    readonly property bool restartPending: service.restartPending
     function navigate(index) {
         if (index === page || changingSystem) return
         if (page === 3 && ["preparing", "confirm"].includes(diagnosticsModel.stage))
@@ -83,20 +83,17 @@ Window {
             exitGui()
         }
     }
-    Connections {
-        target: window.service
-        function onRestarted() { window.restartPending = false }
-        function onChanged() {
-            if (!window.service.running) window.restartPending = false
-        }
+    function configurationSaved() {
+        service.configurationSaved()
+        diagnosticsModel.invalidateResults()
     }
     Connections {
         target: window.lists
-        function onSaved() { window.restartPending = window.service.running }
+        function onSaved() { window.configurationSaved() }
     }
     Connections {
         target: window.controls
-        function onSaved() { window.restartPending = window.service.running }
+        function onSaved() { window.configurationSaved() }
     }
     required property var chrome
     property int page: 0

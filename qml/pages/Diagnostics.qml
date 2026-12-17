@@ -35,6 +35,7 @@ SettingsScroll {
     readonly property var scores: model.scores
     readonly property var last: scores.length ? scores[scores.length - 1] : null
     readonly property string reason: !connection.strategyCompatible ? t.unsupported
+            : connection.launchBlocked ? Strings.serviceText[connection.driverStatus]
             : service.state !== "missing" ? (service.state === "checking" ? Strings.states.Detecting
             : ["denied", "failed"].includes(service.state) ? Strings.serviceText[service.state] : t.installed)
             : !process.readyToStart ? t.idle : ""

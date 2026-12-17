@@ -28,4 +28,5 @@ private:
     quint64 m_generation = 0;
     QString m_version, m_status;
     QByteArray m_local, m_verified;
+    bool m_knownMismatch = false;
 };

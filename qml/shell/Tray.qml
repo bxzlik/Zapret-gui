@@ -32,7 +32,7 @@ Native.SystemTrayIcon {
         function onChanged() {
             if (tray.service.message && tray.visible && !tray.host.active && Ui.preferences.notifications
                     && tray.supportsMessages && tray.service.message !== tray.lastError)
-                tray.showMessage("Zapret GUI", Strings.serviceText[tray.service.message] || Strings.messages[tray.service.message])
+                tray.showMessage("Zapret GUI", Strings.serviceFeedback(tray.service))
             tray.lastError = tray.service.message
         }
     }
@@ -60,6 +60,7 @@ Native.SystemTrayIcon {
             id: choices
             title: Strings.strategy
             enabled: tray.host.trayCanChange && !tray.host.process.locked && tray.connection.strategies.length > 0
+                     && !(tray.service.running && tray.connection.launchBlocked)
             Instantiator {
                 model: tray.connection.strategies
                 delegate: Native.MenuItem {

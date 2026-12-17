@@ -57,6 +57,7 @@ Basic.Popup {
             font.bold: true
         }
         Paragraph { text: Strings.folderRisk }
+        Paragraph { visible: warning.operation === "change"; text: Strings.recoveryHint }
         Rectangle {
             width: parent.width
             height: details.implicitHeight + 24

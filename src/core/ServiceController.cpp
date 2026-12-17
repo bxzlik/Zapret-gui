@@ -46,6 +46,7 @@ bool Service::Snapshot::belongsTo(const QString &folder) const
 
 QString Service::Backend::perform(Request &input)
 {
+    input.recovery.clear();
     auto request = input;
     const auto action = request.action;
     const auto original = request.expected;
@@ -98,12 +99,44 @@ QString Service::Backend::perform(Request &input)
     if (removing)
         return step("remove");
 
+    // Only restore a known running strategy. Rebuild its command from the
+    // verified files, never replay a command read from SCM without validation.
+    const auto recover = [&](const QString &error) {
+        if (action != "restart" || original.strategy == input.target.strategy)
+            return error;
+        input.recovery = "restoreSkipped";
+        if (error == "conflict" || error == "timeout" || inspect() != request.expected)
+            return error;
+        const auto access = folderAccess(request.target.folder);
+        if (access == FolderAccess::Invalid || (access == FolderAccess::Writable && !request.writableConfirmed))
+            return error;
+        request.target.strategy = original.strategy;
+        request.automatic = original.automatic;
+        if (!Flowseal::serviceCommand(request.target, request.fingerprint, request.command).isEmpty()
+            || request.command != original.command || inspect() != request.expected)
+            return error;
+        input.recovery = "restoreFailed";
+        if (request.expected.strategy != original.strategy) {
+            if (!step("reinstall").isEmpty())
+                return error;
+            request.expected = original;
+            request.expected.state = "stopped";
+        }
+        if (inspect() == request.expected && step("start").isEmpty() && inspect() == original)
+            input.recovery = "restored";
+        return error;
+    };
     if (creating || original.command != request.command || original.strategy != request.target.strategy) {
         if (const auto error = step(creating ? "install" : "reinstall"); !error.isEmpty())
-            return error;
+            return recover(error);
         request.expected = {"stopped", request.command, request.target.strategy, request.automatic, original.flowseal};
     }
     const auto error = step("start");
+    if (!error.isEmpty() && !creating)
+        return recover(error);
+    if (error.isEmpty() && action == "restart" && original.strategy != input.target.strategy
+        && inspect() == request.expected)
+        return recover("serviceExited");
     if (!error.isEmpty() && creating && inspect() == request.expected) {
         if (!step("rollback").isEmpty())
             return "cleanup";
@@ -115,8 +148,10 @@ ServiceController::ServiceController(Connection &connection, ProcessController &
     : m_connection(connection), m_process(process), m_backend(backend)
 {
     m_automatic = QSettings().value("Interface/serviceAutomatic", true).toBool();
+    m_pendingFolder = QSettings().value("Interface/restartFolder").toString();
     connect(&connection, &Connection::changed, this, [this] {
         m_message.clear();
+        m_recovery.clear();
         discover();
         emit changed();
     });
@@ -126,10 +161,13 @@ ServiceController::ServiceController(Connection &connection, ProcessController &
         m_pending = false;
         if (m_snapshot != result.snapshot) {
             m_snapshot = result.snapshot;
+            m_recovery.clear();
             if (m_snapshot.state != "missing" || m_message != "driverKept")
                 m_message.clear();
         }
         discover();
+        if (m_snapshot.state == "missing" || m_snapshot.state == "stopped")
+            rememberPending({});
         if (result.warning) {
             m_warning = result.warning;
             const auto &r = *m_warning;
@@ -143,11 +181,12 @@ ServiceController::ServiceController(Connection &connection, ProcessController &
                 && result.message.isEmpty())
                 m_connection.rememberStrategy(strategy());
             m_message = result.message;
+            m_recovery = result.recovery;
             if (installed() && m_automatic != m_snapshot.automatic)
                 rememberMode(m_snapshot.automatic);
             finishOperation();
             if (action == "restart" && running() && result.message.isEmpty())
-                emit restarted();
+                rememberPending({});
         }
         emit changed();
     });
@@ -235,12 +274,13 @@ bool ServiceController::canToggle() const
 
 bool ServiceController::canRestart() const
 {
-    return idle() && running() && m_connection.strategyCompatible() && m_connection.supports(strategy());
+    return idle() && running() && !m_connection.launchBlocked()
+        && m_connection.strategyCompatible() && m_connection.supports(strategy());
 }
 
 bool ServiceController::canConfigure() const
 {
-    return idle() && (state() == "missing" || installed());
+    return idle() && (state() == "missing" || (installed() && (automatic() || !m_connection.launchBlocked())));
 }
 
 void ServiceController::toggle()
@@ -269,8 +309,37 @@ void ServiceController::choose(const QString &name)
         m_connection.choose(name);
         return;
     }
-    if (supported() && (name != strategy() || name != m_connection.strategy()))
+    if (supported() && !m_connection.launchBlocked() && (name != strategy() || name != m_connection.strategy()))
         execute("restart", name);
+}
+
+bool ServiceController::restartPending() const
+{
+    return running() && !m_pendingFolder.isEmpty()
+        && m_pendingFolder.compare(m_connection.folder(), Qt::CaseInsensitive) == 0;
+}
+
+void ServiceController::rememberPending(const QString &folder)
+{
+    if (folder == m_pendingFolder)
+        return;
+    m_pendingFolder = folder;
+    QSettings settings;
+    if (folder.isEmpty())
+        settings.remove("Interface/restartFolder");
+    else
+        settings.setValue("Interface/restartFolder", folder);
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        m_message = "settings";
+}
+
+void ServiceController::configurationSaved()
+{
+    if (running()) {
+        rememberPending(m_connection.folder());
+        emit changed();
+    }
 }
 
 void ServiceController::rememberMode(bool value)
@@ -311,6 +380,7 @@ void ServiceController::execute(const QString &action, const QString &choice)
     }
     m_action = action;
     m_message.clear();
+    m_recovery.clear();
     if (action == "remove" && m_automatic != automatic())
         rememberMode(automatic());
     m_connection.lockForOperation();
@@ -365,6 +435,8 @@ void ServiceController::submit(const Service::Request &request)
             && (snapshot.state != "running" || snapshot.strategy != request.target.strategy
                 || !snapshot.belongsTo(request.target.folder)))
             error = "failed";
-        return Result{snapshot, error};
+        if (request.recovery == "restored" && snapshot != request.expected)
+            request.recovery = "restoreFailed";
+        return Result{snapshot, error, {}, request.recovery};
     }));
 }

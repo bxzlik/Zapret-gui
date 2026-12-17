@@ -138,6 +138,7 @@ public:
     Service::Snapshot snapshot{"missing"};
     std::atomic_int calls{0};
     QString error, failAction;
+    std::function<void()> onFailure;
     QStringList steps;
     bool keepDriver = false;
     Service::FolderAccess access = Service::FolderAccess::Protected;
@@ -147,8 +148,12 @@ public:
     {
         ++calls;
         steps << request.action;
-        if (!error.isEmpty() && (failAction.isEmpty() || failAction == request.action))
-            return error;
+        if (!error.isEmpty() && (failAction.isEmpty() || failAction == request.action)) {
+            const auto code = error;
+            if (onFailure)
+                onFailure();
+            return code;
+        }
         if (request.expected != snapshot)
             return "conflict";
         const auto action = request.action;
@@ -394,6 +399,11 @@ private slots:
         QCOMPARE(trust.status(), "driverMismatch");
         QVERIFY(trust.digest().isEmpty());
         QCOMPARE(cache.read(version), hash);
+        info.driverDigest = QByteArray(32, 'z');
+        info.officialDigest = QByteArray("bad digest");
+        trust.select(info, true);
+        QCOMPARE(trust.status(), "driverUnverified");
+        info.officialDigest = hash;
         info.driverDigest = hash;
         cache.writable = false;
         trust.select(info, true);
@@ -687,6 +697,13 @@ private slots:
         QCOMPARE(Settings::read(folder).change("ipset", 0), "missingIPSet");
         writeFile(path, "203.0.113.113/32\n192.0.2.1");
         QCOMPARE(Settings::read(folder).change("ipset", 2), "mixed");
+        writeFile(path + ".backup", original);
+        QCOMPARE(Settings::read(folder).change("ipset", 0), "mixed");
+        QCOMPARE(Settings::read(folder).files.value("lists/ipset-all.txt").value(), "203.0.113.113/32\n192.0.2.1");
+        writeFile(path, "# 203.0.113.113/32\n192.0.2.1");
+        QCOMPARE(Settings::read(folder).values.value("ipset").toInt(), 0);
+        writeFile(path, "203.0.113.113/32 # local\n192.0.2.1");
+        QCOMPARE(Settings::read(folder).change("ipset", 0), "mixed");
     }
 
     void flowsealFakes()
@@ -881,6 +898,44 @@ private slots:
         QVERIFY(model.events().isEmpty());
     }
 
+    void diagnosticInvalidation()
+    {
+        Connection c;
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        FakeService backend;
+        ServiceController service(c, process, backend);
+        FakeTools tools;
+        DiagnosticsController model(c, process, service, fake, tools);
+        prepare(c, process);
+        QTRY_COMPARE(service.state(), "missing");
+        for (int i = 0; i < 3; ++i) {
+            QTRY_VERIFY(process.readyToStart());
+            model.prepare(true, false);
+            QTRY_COMPARE(model.stage(), "confirm");
+            model.confirm();
+            QTRY_COMPARE(model.message(), "done");
+            QCOMPARE(model.scores().size(), 3);
+            model.refresh();
+            QTRY_VERIFY(!model.scanning());
+            QCOMPARE(model.scores().size(), 3);
+            if (i == 2) {
+                for (const auto &name : files)
+                    writeFile(folder + "/other/" + name, sample(name));
+                c.check(QUrl::fromLocalFile(folder + "/other"));
+                QTRY_VERIFY(c.stage().isEmpty());
+            } else {
+                writeFile(folder + (i ? "/utils/game_filter.enabled" : "/lists/list-general-user.txt"),
+                          i ? "mode=tcp" : "test.example.org");
+                model.refresh();
+                QTRY_VERIFY(!model.scanning());
+            }
+            QVERIFY(model.scores().isEmpty());
+            QVERIFY(model.message().isEmpty());
+            QVERIFY(!model.events().isEmpty());
+        }
+    }
+
     void diagnosticErrors()
     {
         using namespace Diagnostics;
@@ -1038,6 +1093,58 @@ private slots:
         QTRY_VERIFY(service.canToggle());
         QVERIFY(service.automatic());
         QCOMPARE(fake.attempts.load(), 0);
+    }
+
+    void restartReminder()
+    {
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+        Connection c;
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        FakeService backend;
+        prepare(c, process);
+        backend.snapshot = {"running", Flowseal::servicePrefix(folder) + " --test", "general.bat", true};
+        {
+            ServiceController service(c, process, backend);
+            QTRY_VERIFY(service.running());
+            service.configurationSaved();
+            QVERIFY(service.restartPending());
+        }
+        ServiceController reopened(c, process, backend);
+        QTRY_VERIFY(reopened.restartPending());
+        reopened.restart();
+        QTRY_VERIFY(!reopened.busy());
+        QVERIFY(reopened.running());
+        QVERIFY(!reopened.restartPending());
+        QVERIFY(!QSettings().contains("Interface/restartFolder"));
+    }
+
+    void movedStartup()
+    {
+        const auto old = folder + "/old/ZapretStartup.exe";
+        const auto next = folder + "/new/ZapretStartup.exe";
+        writeFile(old, "fixture");
+        writeFile(next, "fixture");
+        QSettings run(folder + "/run.ini", QSettings::IniFormat);
+        Startup first(run, old);
+        first.setEnabled(true);
+        const auto original = run.value("ZapretGUI");
+        Startup moved(run, next);
+        QVERIFY(moved.previousPath().isEmpty());
+        QVERIFY(QFile::remove(old));
+        moved.refresh();
+        QCOMPARE(moved.previousPath(), QDir::toNativeSeparators(old));
+        moved.setEnabled(true);
+        QCOMPARE(run.value("ZapretGUI"), original);
+        run.setValue("ZapretGUI", "another entry");
+        moved.repair(moved.previousPath());
+        QCOMPARE(run.value("ZapretGUI").toString(), "another entry");
+        run.setValue("ZapretGUI", original);
+        moved.refresh();
+        moved.repair(moved.previousPath());
+        QVERIFY(moved.enabled());
+        QVERIFY(!moved.failed());
+        QVERIFY(moved.previousPath().isEmpty());
     }
 
     void startupAndInstance()
@@ -1357,6 +1464,53 @@ private slots:
         QTRY_COMPARE(service.state(), "missing");
         QCOMPARE(warnings.size(), 8);
         QCOMPARE(fake.attempts.load(), 0);
+    }
+
+    void strategyRecovery()
+    {
+        writeFile(folder + "/utils/youtube_ws.enabled", "mode=disabled");
+        writeFile(folder + "/general (ALT2).bat", sample("general.bat") + " --other");
+        const auto info = inspectFolder(folder, false);
+        const auto command = Flowseal::servicePrefix(folder) + " --test";
+        for (bool batch : {false, true}) {
+            for (const auto &step : QStringList{"start", "reinstall"}) {
+                FakeService backend;
+                backend.snapshot = {"running", command, "general.bat", !batch, batch};
+                const auto before = backend.snapshot;
+                backend.error = "denied";
+                backend.failAction = step;
+                backend.onFailure = [&] { backend.error.clear(); };
+                Service::Request change{"restart", before, {folder, "general (ALT2).bat", info.executable},
+                                        info.fingerprint, {}, before.automatic};
+                QCOMPARE(backend.perform(change), "denied");
+                QCOMPARE(change.recovery, "restored");
+                QVERIFY(backend.snapshot == before);
+                QCOMPARE(backend.steps.last(), "start");
+            }
+        }
+        FakeService backend;
+        backend.snapshot = {"running", command, "general.bat", true};
+        backend.error = "failed";
+        backend.failAction = "start";
+        backend.onFailure = [&] { backend.snapshot.command = "other.exe"; };
+        Service::Request change{"restart", backend.snapshot, {folder, "general (ALT2).bat", info.executable},
+                                info.fingerprint};
+        QCOMPARE(backend.perform(change), "failed");
+        QCOMPARE(change.recovery, "restoreSkipped");
+        QCOMPARE(backend.steps.size(), 3);
+        QCOMPARE(backend.snapshot.command, "other.exe");
+
+        backend.snapshot = change.expected;
+        backend.onFailure = {};
+        QCOMPARE(backend.perform(change), "failed");
+        QCOMPARE(change.recovery, "restoreFailed");
+        QCOMPARE(backend.snapshot.strategy, "general.bat");
+        QCOMPARE(backend.snapshot.state, "stopped");
+        backend.snapshot = change.expected;
+        backend.onFailure = [&] { writeFile(folder + "/general.bat", "changed"); };
+        QCOMPARE(backend.perform(change), "failed");
+        QCOMPARE(change.recovery, "restoreSkipped");
+        QCOMPARE(backend.snapshot.strategy, "general (ALT2).bat");
     }
 
     void serviceFailures()
@@ -1925,6 +2079,34 @@ private slots:
             qInfo() << "Available .bin files" << actual.candidates.size();
         }
         qInfo() << "Verified release" << c.version() << c.strategies().size() << "strategies";
+        // Only alter the isolated download. All service and process calls are fakes.
+        writeFile(c.folder() + "/bin/WinDivert.dll", "mismatched fixture");
+        c.refresh();
+        QTRY_VERIFY(c.stage().isEmpty());
+        QVERIFY(c.launchBlocked());
+        c.choose(c.compatibleStrategies().first());
+        QTRY_VERIFY(c.stage().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(c.driverStatus(), "driverMismatch", 90000);
+        QVERIFY(c.strategyCompatible());
+        FakeProcess fake;
+        ProcessController process(c, fake);
+        FakeService backend;
+        ServiceController service(c, process, backend);
+        QTRY_COMPARE(process.status(), "Off");
+        QTRY_COMPARE(service.state(), "missing");
+        QVERIFY(!service.canToggle());
+        QVERIFY(!process.beginTests());
+        backend.snapshot = {"running", Flowseal::servicePrefix(c.folder()) + " --test", c.strategy(), false};
+        service.refresh();
+        QTRY_VERIFY(service.running());
+        QVERIFY(!service.canRestart());
+        service.setAutomatic(true);
+        service.choose(c.compatibleStrategies().last());
+        QCOMPARE(backend.calls.load(), 0);
+        QVERIFY(service.canToggle());
+        service.toggle();
+        QTRY_COMPARE(service.state(), "missing");
+        QCOMPARE(backend.steps, QStringList({"stop", "remove"}));
     }
 };
 

@@ -51,7 +51,7 @@ SettingsScroll {
             Text {
                 width: parent.width
                 text: scroll.service.busy ? Strings.working
-                    : Strings.serviceText[scroll.service.message] || Strings.messages[scroll.service.message]
+                    : Strings.serviceFeedback(scroll.service)
                     || (scroll.service.state === "missing" ? Strings.nextInstall
                         : Strings.serviceText[scroll.service.state])
                 color: Ui.muted
@@ -73,11 +73,29 @@ SettingsScroll {
             }
             Text {
                 width: parent.width
-                visible: scroll.startup.enabled || scroll.startup.failed
+                visible: !scroll.startup.previousPath && (scroll.startup.enabled || scroll.startup.failed)
                 text: scroll.startup.failed ? Strings.startupError : Strings.startupHint
                 color: Ui.muted
                 wrapMode: Text.WordWrap
                 font.pixelSize: 14
+            }
+            Column {
+                width: parent.width
+                visible: !!scroll.startup.previousPath
+                spacing: Ui.gap
+                Text {
+                    width: parent.width
+                    text: Strings.movedStartup.arg(scroll.startup.previousPath)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Ui.muted
+                    font.pixelSize: 14
+                }
+                Action {
+                    objectName: "repairStartup"
+                    text: Strings.repairStartup
+                    onClicked: scroll.startup.repair(scroll.startup.previousPath)
+                }
             }
             SettingRow {
                 title: Strings.onOpen

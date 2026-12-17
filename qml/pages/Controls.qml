@@ -19,7 +19,7 @@ Item {
         if (msg && msg !== "saved")
             return Strings.controlMessages[msg] || Strings.listMessages[msg] || Strings.messages[msg] || ""
         if (tab === 0 && ["External", "otherRunning"].includes(service.status)) return Strings.listMessages.external
-        if (service.message && Strings.serviceText[service.message]) return Strings.serviceText[service.message]
+        if (service.message) return Strings.serviceFeedback(service)
         if (restartPending) return Strings.listMessages.restart
         return msg ? Strings.listMessages.saved : ""
     }

@@ -1,5 +1,8 @@
 #include "DiagnosticsController.h"
+#include "platform/ListFiles.h"
+#include "zapret/ListDocument.h"
 
+#include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QTime>
 #include <QtConcurrentRun>
@@ -7,6 +10,26 @@
 using namespace Diagnostics;
 
 namespace {
+// Inspection deliberately excludes editable files. Compare their contents
+// separately on refresh without exposing paths or hashes in the report.
+QByteArray inputDigest(const QString &folder)
+{
+    QStringList paths{"utils/game_filter.enabled", "utils/youtube_ws.enabled",
+                      "bin/ACTIVE_DISCORD_UDP.bin", "bin/ACTIVE_GAME_UDP.bin"};
+    for (const auto &name : ListDocument::names)
+        paths.append("lists/" + name);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (const auto &path : paths) {
+        ListFiles::Snapshot data;
+        if (!ListFiles::read(QDir(folder).filePath(path), data).isEmpty())
+            return {};
+        hash.addData(QByteArray::number(data ? data->size() : -1) + ':');
+        if (data)
+            hash.addData(*data);
+    }
+    return hash.result();
+}
+
 QVariantMap report(const System &system, const QString &folder, const QString &fingerprint)
 {
     QVariantMap result{{"bfe", system.bfe}, {"driver", system.driver}, {"proxy", system.proxy},
@@ -32,14 +55,22 @@ DiagnosticsController::DiagnosticsController(Connection &connection, ProcessCont
                                              ServiceController &service, Run::Backend &engine, const Backend &tools)
     : m_connection(connection), m_process(process), m_service(service), m_engine(engine), m_tools(tools)
 {
-    connect(&m_scan, &QFutureWatcher<QVariantMap>::finished, this, [this] {
+    connect(&connection, &Connection::changed, this, [this] {
+        if (m_connection.stage().isEmpty() && (m_plan.folder != m_connection.folder()
+                || m_plan.fingerprint != m_connection.fingerprint()))
+            invalidateResults();
+    });
+    connect(&m_scan, &QFutureWatcher<Scan>::finished, this, [this] {
         m_scanning = false;
         if (m_scanFolder != m_connection.folder() || m_scanFingerprint != m_connection.fingerprint()) {
             m_system.clear();
             refresh();
             return;
         }
-        m_system = m_scan.result();
+        const auto scan = m_scan.result();
+        m_system = scan.system;
+        if (m_compareScan && (m_system.value("files") != "ok" || scan.inputs.isEmpty() || scan.inputs != m_inputs))
+            invalidateResults();
         log("scanned");
         emit systemChanged();
     });
@@ -52,8 +83,10 @@ DiagnosticsController::DiagnosticsController(Connection &connection, ProcessCont
         m_stage = "confirm";
         emit changed();
     });
-    connect(&m_run, &QFutureWatcher<QString>::finished, this, [this] {
-        finish(m_run.result());
+    connect(&m_run, &QFutureWatcher<RunResult>::finished, this, [this] {
+        const auto result = m_run.result();
+        m_inputs = result.inputs;
+        finish(result.code);
     });
 }
 
@@ -67,6 +100,17 @@ DiagnosticsController::~DiagnosticsController()
         m_process.endTests();
 }
 
+void DiagnosticsController::invalidateResults()
+{
+    if (!m_stage.isEmpty() || m_scores.isEmpty())
+        return;
+    m_scores.clear();
+    m_plan = {};
+    m_inputs.clear();
+    m_message.clear();
+    emit changed();
+}
+
 void DiagnosticsController::refresh()
 {
     if (m_scanning || !m_stage.isEmpty())
@@ -76,8 +120,10 @@ void DiagnosticsController::refresh()
     m_service.refresh();
     m_scanFolder = m_connection.folder();
     m_scanFingerprint = m_connection.fingerprint();
-    m_scan.setFuture(QtConcurrent::run([this, folder = m_scanFolder, fingerprint = m_scanFingerprint] {
-        return report(m_tools.inspect(), folder, fingerprint);
+    m_compareScan = !m_scores.isEmpty();
+    m_scan.setFuture(QtConcurrent::run([this, folder = m_scanFolder, fingerprint = m_scanFingerprint,
+                                       compare = m_compareScan] {
+        return Scan{report(m_tools.inspect(), folder, fingerprint), compare ? inputDigest(folder) : QByteArray{}};
     }));
     emit systemChanged();
 }
@@ -93,6 +139,8 @@ void DiagnosticsController::prepare(bool all, bool dpi)
     if (!m_stage.isEmpty() || !available())
         return;
     m_cancel = false;
+    // A refresh started before this run belongs to the previous results.
+    m_compareScan = false;
     m_message.clear();
     m_scores.clear();
     m_stage = "preparing";
@@ -126,9 +174,10 @@ void DiagnosticsController::confirm()
     }
     m_stage = "running";
     m_run.setFuture(QtConcurrent::run([this] {
-        return Diagnostics::run(m_plan, m_engine, m_tools, m_cancel, [this](Score score) {
+        const auto code = Diagnostics::run(m_plan, m_engine, m_tools, m_cancel, [this](Score score) {
             QMetaObject::invokeMethod(this, [this, score] { update(score); }, Qt::QueuedConnection);
         });
+        return RunResult{code, inputDigest(m_plan.folder)};
     }));
     emit changed();
 }

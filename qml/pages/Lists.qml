@@ -49,7 +49,7 @@ Item {
             return (model.errorLine ? Strings.line + model.errorLine + " · " : "") + messages[model.message]
         if (model.dirty && !model.canSave) return messages.empty
         if (model.dirty) return Strings.draft
-        if (service.message && Strings.serviceText[service.message]) return Strings.serviceText[service.message]
+        if (service.message) return Strings.serviceFeedback(service)
         if (restartPending && !pendingInput) return messages.restart
         if (model.message === "saved")
             return ["Service", "External", "otherRunning"].includes(service.status) ? messages.external : messages.saved

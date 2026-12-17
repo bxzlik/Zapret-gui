@@ -23,6 +23,7 @@ ProcessController::ProcessController(Connection &connection, Run::Backend &backe
     : m_connection(connection), m_backend(backend)
 {
     connect(&connection, &Connection::changed, this, &ProcessController::changed);
+    connect(&connection, &Connection::driverChanged, this, &ProcessController::changed);
     connect(&m_probe, &QFutureWatcher<State>::finished, this, [this] {
         if (!locked())
             setState(m_probe.result());
@@ -71,7 +72,7 @@ void ProcessController::endTests()
 
 bool ProcessController::readyToStart() const
 {
-    return !m_serviceBusy && !locked() && m_state == State::Off
+    return !m_serviceBusy && !locked() && !m_connection.launchBlocked() && m_state == State::Off
         && !m_connection.strategy().isEmpty() && m_connection.stage().isEmpty();
 }
 

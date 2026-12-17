@@ -130,6 +130,8 @@ QtObject {
     readonly property var controlTabs: ru ? ["Фильтры", "Обновления"] : ["Filters", "Updates"]
     readonly property string trayTitle: ru ? "Окно и трей" : "Window and tray"
     readonly property string startup: ru ? "Запуск GUI при входе в Windows" : "Start GUI at Windows sign-in"
+    readonly property string movedStartup: ru ? "Прежний файл автозапуска не найден — %1" : "Previous startup launcher missing — %1"
+    readonly property string repairStartup: ru ? "Использовать эту копию GUI при входе" : "Use this copy of the GUI at sign-in"
     readonly property string startupError: ru ? "Проверьте ZapretStartup.exe и запись автозапуска ZapretGUI." : "Check ZapretStartup.exe and the ZapretGUI startup entry."
     readonly property string startupHint: ru ? "При входе Windows может запросить права администратора." : "Windows may request administrator permission at sign-in."
     readonly property string onOpen: ru ? "При запуске GUI" : "When starting GUI"
@@ -151,6 +153,7 @@ QtObject {
     readonly property string installManual: ru ? "При включении установится служба без автозапуска." : "Turning on installs a service without autostart."
     readonly property string removeStopped: ru ? "Удалить службу" : "Remove service"
     readonly property string folderWarning: ru ? "Папка Zapret не защищена" : "Zapret folder is not protected"
+    readonly property string recoveryHint: ru ? "При ошибке GUI попробует вернуть прежнюю стратегию." : "If the switch fails, the GUI will try to restore the previous strategy."
     readonly property string folderRisk: ru
         ? "Файлы в этой папке могут изменить программы без прав администратора. Если их подменят, служба может запустить чужой код с системными правами. Безопаснее хранить сборку в Program Files."
         : "Apps without administrator rights may change these files. If replaced, the service could run untrusted code with system privileges. Storing Zapret in Program Files is safer."
@@ -163,10 +166,22 @@ QtObject {
         change: ru ? "Сменить стратегию" : "Switch strategy",
         auto: ru ? "Включить автозапуск" : "Enable autostart"
     })
+    function serviceFeedback(service) {
+        const reason = serviceText[service.message] || messages[service.message] || ""
+        return service.recovery ? reason + " " + serviceText[service.recovery] : reason
+    }
     readonly property var serviceText: ({
         driverChecking: ru ? "Сверяем WinDivert.dll с релизом на GitHub…" : "Checking WinDivert.dll against the GitHub release…",
         driverUnverified: ru ? "Не удалось проверить WinDivert.dll. Повторите проверку при доступе к GitHub." : "Could not verify WinDivert.dll. Check again when GitHub is available.",
-        driverMismatch: ru ? "WinDivert.dll не подтверждена официальным архивом." : "The official archive did not verify WinDivert.dll.",
+        driverMismatch: ru ? "Хеш WinDivert.dll отличается от эталона. Запуск заблокирован. Проверьте сборку и нажмите «Проверить»." : "WinDivert.dll hash mismatch. Start blocked. Verify your release and click Check.",
+        restored: ru ? "Прежняя стратегия снова работает." : "The previous strategy is running again.",
+        restoreSkipped: ru ? "Откат пропущен. Проверьте состояние службы и файлы." : "Recovery skipped. Check the service and files.",
+        restoreFailed: ru ? "Откат не завершён. Проверьте службу." : "Recovery incomplete. Check the service.",
+        serviceDisabled: ru ? "Служба отключена в Windows. Проверьте тип запуска." : "Service disabled in Windows. Check its startup type.",
+        serviceFile: ru ? "Windows не нашла файл службы. Проверьте папку сборки." : "Service file not found. Check the release folder.",
+        serviceBinary: ru ? "Windows не распознала EXE службы. Проверьте сборку x64." : "Invalid service executable. Check your x64 release.",
+        serviceDependency: ru ? "Не запустилась зависимая служба. Проверьте журнал Windows." : "A service dependency failed. Check Event Viewer.",
+        serviceExited: ru ? "Служба завершилась при запуске. Проверьте стратегию." : "Service exited during startup. Check the strategy.",
         driverSession: ru ? "Хеш WinDivert.dll проверен, но сохранить его для работы без сети не удалось." : "WinDivert.dll verified, but its hash could not be saved for offline use.",
         checking: states.Detecting,
         missing: ru ? "Не установлена" : "Not installed",

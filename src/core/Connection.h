@@ -18,6 +18,7 @@ class Connection final : public QObject
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QString detail READ detail NOTIFY changed)
     Q_PROPERTY(QString driverStatus READ driverStatus NOTIFY driverChanged)
+    Q_PROPERTY(bool launchBlocked READ launchBlocked NOTIFY driverChanged)
     Q_PROPERTY(int progress READ progress NOTIFY changed)
 
 public:
@@ -36,6 +37,7 @@ public:
     QString message() const { return m_message; }
     QString detail() const { return m_detail; }
     QString driverStatus() const { return m_trust.status(); }
+    bool launchBlocked() const { return driverStatus() == "driverMismatch" || driverStatus() == "driverChecking"; }
     QByteArray trustedDriver() const { return m_trust.digest(); }
     int progress() const { return m_progress; }
     QString executable() const { return m_active.executable; }

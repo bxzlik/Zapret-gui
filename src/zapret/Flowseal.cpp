@@ -71,7 +71,16 @@ int ipMode(const QByteArray &bytes)
 {
     if (bytes.isEmpty())
         return 2;
-    return bytes.contains(sentinel) ? 1 : 0;
+    if (!bytes.contains(sentinel))
+        return 0;
+    for (auto line : bytes.split('\n')) {
+        const auto comment = line.indexOf('#');
+        if (comment >= 0)
+            line.truncate(comment);
+        if (line.trimmed() == sentinel)
+            return 1;
+    }
+    return 0;
 }
 
 QByteArray digest(const QByteArray &bytes)
@@ -163,7 +172,13 @@ QString Settings::change(const QString &key, int index, const QString &tcp, cons
         return index ? save(updates, "ENABLED\r\n") : ListFiles::removeFlag(root + updates, files[updates]);
     if (key == "ipset" && index >= 0 && index <= 2) {
         const auto current = files[ipset];
-        if (!current || ipMode(*current) == index)
+        if (!current)
+            return "conflict";
+        const int mode = ipMode(*current);
+        // Check before restoring .backup too. It may predate local edits.
+        if (mode == 1 && current->trimmed() != sentinel)
+            return "mixed";
+        if (mode == index)
             return "conflict";
         const auto previous = files[backup];
         if (index == 0) {
@@ -174,10 +189,7 @@ QString Settings::change(const QString &key, int index, const QString &tcp, cons
                 return "conflict";
             return save(ipset, *previous);
         }
-        // Never discard local edits mixed with the disabled marker.
-        if (ipMode(*current) == 1 && current->trimmed() != sentinel)
-            return "mixed";
-        if (ipMode(*current) == 0) {
+        if (mode == 0) {
             ListFiles::Snapshot check;
             if (!ListFiles::read(root + ipset, check).isEmpty() || check != current)
                 return "conflict";

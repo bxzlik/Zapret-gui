@@ -35,6 +35,7 @@ struct Request {
     bool writableConfirmed = false;
     QByteArray trustedDriver;
     bool driverMismatch = false;
+    QString recovery;
 };
 
 class Backend {
@@ -58,6 +59,8 @@ class ServiceController final : public QObject
     Q_PROPERTY(QString strategy READ strategy NOTIFY changed)
     Q_PROPERTY(bool automatic READ automatic NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
+    Q_PROPERTY(QString recovery READ recovery NOTIFY changed)
+    Q_PROPERTY(bool restartPending READ restartPending NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool running READ running NOTIFY changed)
@@ -74,6 +77,9 @@ public:
     QString strategy() const { return m_snapshot.strategy; }
     bool automatic() const { return installed() ? m_snapshot.automatic : m_automatic; }
     QString message() const { return m_message; }
+    QString recovery() const { return m_recovery; }
+    bool restartPending() const;
+    Q_INVOKABLE void configurationSaved();
     bool busy() const { return !m_action.isEmpty(); }
     QString status() const;
     bool running() const { return state() == "running"; }
@@ -92,7 +98,6 @@ public:
 
 signals:
     void changed();
-    void restarted();
     void warningRequested(QString action, QString folder, QString strategy, bool automatic);
 
 private:
@@ -101,12 +106,14 @@ private:
     bool supported() const;
     void execute(const QString &action, const QString &choice = {});
     void rememberMode(bool value);
+    void rememberPending(const QString &folder);
     void submit(const Service::Request &request);
     void finishOperation();
     struct Result {
         Service::Snapshot snapshot;
         QString message;
         std::optional<Service::Request> warning;
+        QString recovery;
     };
     Connection &m_connection;
     ProcessController &m_process;
@@ -115,6 +122,8 @@ private:
     QTimer m_timer;
     QFutureWatcher<Result> m_worker;
     QString m_message;
+    QString m_recovery;
+    QString m_pendingFolder;
     QString m_action;
     std::optional<Service::Request> m_warning;
     bool m_automatic = true;
